@@ -35,8 +35,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from kernel.token_usage import read_pseudonym_secret, thread_pseudonym
 from sdk.forensics._join import dispatch_from_record
-from sdk.forensics._logrec import filter_owned, read_jsonl_tail
+from sdk.forensics._logrec import (
+    filter_owned,
+    filter_token_usage_owned,
+    read_jsonl_tail,
+)
 from sdk.forensics._models import DispatchRecord
 from sdk.thread import ThreadStore
 
@@ -180,6 +185,7 @@ def compute_behavioral_signals(
     window_turns: int = DEFAULT_WINDOW_TURNS,
     scan_bytes: int = DEFAULT_SCAN_BYTES,
     scan_records: int = DEFAULT_SCAN_RECORDS,
+    data_dir: Any = None,
 ) -> BehavioralSignals:
     """Scan a bounded recent window and return the findings that crossed threshold.
 
@@ -187,6 +193,12 @@ def compute_behavioral_signals(
     :func:`filter_owned`); ``None`` reads them unscoped. ``thread_store_slug``
     narrows that further to one thread, because turn indices are per-thread
     and two conversations of one user collide on the same index.
+
+    Token rows carry no raw stem — the writer stamps the data-root-scoped
+    ``thread_pseudonym_id`` — so a thread-scoped cost scan needs the data
+    root to resolve the pseudonym. Pass ``data_dir`` for that; without it a
+    thread-scoped scan reads no cost rows and reports no cost spike, the
+    same fail-closed posture as the forensic reader.
     """
     limits = thresholds or SignalThresholds()
     entries = store.load_recent(limit=max(1, window_turns))
@@ -220,6 +232,7 @@ def compute_behavioral_signals(
             scan_bytes,
             user_slug,
             thread_store_slug=thread_store_slug,
+            data_dir=data_dir,
         ),
         window,
         limits,
@@ -417,11 +430,25 @@ def _recent_token_totals(
     user_slug: str | None,
     *,
     thread_store_slug: str | None = None,
+    data_dir: Any = None,
 ) -> list[dict[str, Any]]:
-    """Return this user's recent token-usage payloads within the byte budget."""
+    """Return this user's recent token-usage payloads within the byte budget.
+
+    Token rows persist the data-root pseudonym, not the raw stem, so a
+    thread-scoped scan matches the pseudonym the writer would have stamped.
+    Without a readable data-root key (or with no ``data_dir``) a thread-scoped
+    scan returns no rows — cost stays unknown rather than leaking another
+    thread's spend. The key is only ever read, never created.
+    """
     if token_usage_path is None:
         return []
     tail = read_jsonl_tail(token_usage_path, max_bytes=scan_bytes)
+    if thread_store_slug:
+        secret = read_pseudonym_secret(data_dir) if data_dir is not None else None
+        if secret is None:
+            return []
+        expected = thread_pseudonym(thread_store_slug, secret)
+        return filter_token_usage_owned(tail.records, user_slug, expected).records
     return filter_owned(tail.records, user_slug, thread_store_slug).records
 
 

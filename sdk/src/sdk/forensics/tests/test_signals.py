@@ -590,3 +590,66 @@ def test_ledgers_are_scoped_to_the_thread_store(tmp_path: Path) -> None:
     assert signals.counters["dispatches"] == 8
     assert signals.counters["failed_dispatches"] == 0
     assert signals.is_empty
+
+
+def test_thread_scoped_cost_scan_joins_by_pseudonym(tmp_path: Path) -> None:
+    """A thread-scoped cost scan reads rows by their persisted pseudonym.
+
+    Token rows carry ``thread_pseudonym_id``, never the raw stem, so the
+    scan used to filter on the stem and read zero rows — the cost-spike
+    signal was inert in production, where the runtime passes the thread
+    slug. This regression writes rows through the real handler with
+    ``data_dir`` (production wiring) and scans with both the slug and the
+    data root.
+    """
+    import asyncio
+
+    from kernel.token_usage import TokenUsageTelemetryHandler, build_token_usage_event
+
+    store = _write_entries(tmp_path, count=4)
+    mine = build_token_usage_event(
+        provider="p",
+        model_id="m",
+        prompt_tokens=100,
+        total_tokens=100,
+        turn_index=1,
+        user_slug="alice",
+        thread_store_slug="alice--conv-a",
+    )
+    theirs = build_token_usage_event(
+        provider="p",
+        model_id="m",
+        prompt_tokens=50000,
+        total_tokens=50000,
+        turn_index=1,
+        user_slug="alice",
+        thread_store_slug="alice--conv-b",
+    )
+    ledger = tmp_path / "token-usage.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    handler = TokenUsageTelemetryHandler(ledger, data_dir=tmp_path)
+    for event in (mine, theirs):
+        asyncio.run(handler.publish(event))
+
+    signals = compute_behavioral_signals(
+        store,
+        token_usage_path=ledger,
+        user_slug="alice",
+        thread_store_slug="alice--conv-a",
+        data_dir=tmp_path,
+    )
+
+    assert signals.counters["token_peak"] == {"turn": 1, "tokens": 100}
+
+    # Without the data root the scan fails closed: no rows, no spike, and
+    # no key file created as a side effect.
+    key_path = tmp_path / ".token-usage-pseudonym-key"
+    key_path.unlink()
+    closed = compute_behavioral_signals(
+        store,
+        token_usage_path=ledger,
+        user_slug="alice",
+        thread_store_slug="alice--conv-a",
+    )
+    assert "token_peak" not in closed.counters
+    assert not key_path.exists()

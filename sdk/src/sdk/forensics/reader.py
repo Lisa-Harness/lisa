@@ -37,12 +37,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from kernel.token_usage import (
+    PSEUDONYM_SECRET_FILENAME,
+    read_pseudonym_secret,
+    thread_pseudonym,
+)
 from sdk.forensics._join import build_bundle, turn_from_entry
 from sdk.forensics._logrec import (
     DEFAULT_MAX_BYTES,
     JsonlTail,
+    OwnedRecords,
     check_schema_version,
     filter_owned,
+    filter_token_usage_owned,
     filter_window,
     parse_ts,
     read_jsonl_tail,
@@ -452,17 +459,39 @@ class ForensicReader:
         wanted: set[int],
         floor: datetime | None,
     ) -> list[dict[str, Any]]:
-        """Return the token-usage records for the requested turns."""
+        """Return the token-usage records for the requested turns.
+
+        Token rows join by data-root pseudonym, not the raw thread stem: the
+        writer stamps ``thread_pseudonym_id`` and drops the slug before the
+        row reaches disk, so a thread-scoped read matches the pseudonym the
+        writer would have produced for this thread. Decision and approval
+        rows keep their raw-stem contract (:meth:`_owned`), because those
+        ledgers persist the stem directly.
+        """
         tail = read_jsonl_tail(self.token_usage_path, max_bytes=self._max_bytes, since=floor)
         if not tail.records:
             notes.append(f"{_TOKEN_USAGE_FILENAME} has no records; per-turn cost is unknown")
             return []
         sources.token_usage_log = True
         self._note_truncation(tail, _TOKEN_USAGE_FILENAME, "the selected turns", notes)
-        owned = self._owned(_since(tail, floor), _TOKEN_USAGE_FILENAME, notes)
-        owned = self._filter_schema_versions(owned, sources)
-        self._note_sequence_gaps(owned, _TOKEN_USAGE_FILENAME, notes)
-        return [r for r in owned if r.get("turn_index") in wanted]
+        records = _since(tail, floor)
+        if self._thread_store_slug:
+            expected = self._expected_thread_pseudonym()
+            if expected is None:
+                notes.append(
+                    "thread-scoped cost is unknown: the data root has no readable "
+                    f"{PSEUDONYM_SECRET_FILENAME}, so token rows cannot be attributed "
+                    "to this thread"
+                )
+                return []
+            owned = filter_token_usage_owned(records, self._user_slug, expected)
+            self._note_attribution(owned, _TOKEN_USAGE_FILENAME, notes)
+            owned_records = owned.records
+        else:
+            owned_records = self._owned(records, _TOKEN_USAGE_FILENAME, notes)
+        owned_records = self._filter_schema_versions(owned_records, sources)
+        self._note_sequence_gaps(owned_records, _TOKEN_USAGE_FILENAME, notes)
+        return [r for r in owned_records if r.get("turn_index") in wanted]
 
     def _read_approvals(
         self,
@@ -494,11 +523,21 @@ class ForensicReader:
         self._note_sequence_gaps(owned, _APPROVALS_FILENAME, notes)
         return _cap_unattributed(owned, wanted, max_records, "approval", notes)
 
-    def _owned(
-        self, records: list[dict[str, Any]], name: str, notes: list[str]
-    ) -> list[dict[str, Any]]:
-        """Keep this user's ledger records, noting any that predate attribution."""
-        owned = filter_owned(records, self._user_slug, self._thread_store_slug)
+    def _expected_thread_pseudonym(self) -> str | None:
+        """Return the pseudonym this thread's token rows carry, or ``None``.
+
+        Reads the data-root pseudonym secret read-only — a forensic read must
+        never create the key file. ``None`` (absent or unreadable key) means
+        thread attribution cannot be resolved; the caller must report cost
+        as unknown rather than showing another thread's rows or zero.
+        """
+        secret = read_pseudonym_secret(self._data_dir)
+        if secret is None:
+            return None
+        return thread_pseudonym(self._thread_store_slug, secret)
+
+    def _note_attribution(self, owned: OwnedRecords, name: str, notes: list[str]) -> None:
+        """Note token rows excluded for lacking user or thread attribution."""
         if owned.unowned:
             notes.append(
                 f"{owned.unowned} {name} records predate per-user attribution and were "
@@ -509,6 +548,18 @@ class ForensicReader:
                 f"{owned.unstemmed} {name} records predate per-thread attribution and were "
                 "excluded; evidence for turns before the upgrade is incomplete"
             )
+
+    def _owned(
+        self, records: list[dict[str, Any]], name: str, notes: list[str]
+    ) -> list[dict[str, Any]]:
+        """Keep this user's ledger records, noting any that predate attribution.
+
+        Raw-stem ownership for ledgers that persist the thread stem
+        directly (decisions, approvals). Token rows do not carry the stem;
+        :meth:`_read_costs` routes them through the pseudonym path instead.
+        """
+        owned = filter_owned(records, self._user_slug, self._thread_store_slug)
+        self._note_attribution(owned, name, notes)
         return owned.records
 
     def _filter_schema_versions(

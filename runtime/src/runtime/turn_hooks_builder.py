@@ -1124,8 +1124,11 @@ def _run_behavioral_signals_slice_impl(
             token_usage_path=runtime.paths.token_usage_path,
             user_slug=runtime.config.user_slug,
             # Turn indices are per-thread, so one thread's ledger rows must
-            # not be scanned as another's.
+            # not be scanned as another's. Token rows carry the data-root
+            # pseudonym rather than the stem, so the scan also needs the
+            # data root to resolve it.
             thread_store_slug=runtime.config.thread_slug,
+            data_dir=runtime.paths.data_dir,
         )
     except Exception as exc:  # pylint: disable=broad-except
         # A slice must never break the turn; a failed scan is simply no signal,

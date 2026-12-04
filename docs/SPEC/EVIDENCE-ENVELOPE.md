@@ -25,6 +25,7 @@ produced it.
 | Parent lineage (`parent_turn_id`, `parent_dispatch_id`) | Implemented | Fork/delegate child turns record both; top-level turns carry neither |
 | Run manifest (`run_ref`, `mode_digest`) | Implemented | Content-addressed run manifest; thread entries and ledger rows carry `run_ref` |
 | Reader joins (per-call cost, dispatch-to-tool-call, delegation tree) | Proposed | `sdk/forensics/reader.py` has no `call_id`/`parent_turn_id` join methods; the reader joins at turn granularity only |
+| Pseudonymous thread-scoped token join | Implemented | `sdk/forensics/_logrec.py` (`filter_token_usage_owned`) matches the persisted `thread_pseudonym_id` via the read-only data-root key (`kernel.token_usage.read_pseudonym_secret`); the reader and the behavioural-signals scan both use it; a missing key leaves cost unknown, never zero |
 | `trace_id` / `span_id` slots | Reserved only | Envelope fields exist; [trace export](./TRACE-EXPORT-AND-TIMELINE.md) is not implemented |
 | Approval-ledger schema versioning | Open | Rows are treated as version 0 (see Open questions) |
 

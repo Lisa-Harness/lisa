@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -515,6 +516,28 @@ def test_legacy_ledger_rows_without_schema_version_read_as_unknown() -> None:
     current = TokenUsageEvent.model_validate({**legacy, "schema_version": 3})
     assert "schema_version" in current.model_fields_set
     assert current.schema_version == 3
+
+
+def test_read_pseudonym_secret_never_creates_the_key(tmp_path: Path) -> None:
+    """The read-only loader returns ``None`` for a missing key, never a file.
+
+    Forensic reads must not mutate the data root they audit, and a key
+    minted at read time would join no existing rows anyway. The writer's
+    creation path is the only place the key file may come into existence.
+    """
+    from kernel.token_usage import PSEUDONYM_SECRET_FILENAME, read_pseudonym_secret
+
+    assert read_pseudonym_secret(tmp_path) is None
+    assert not (tmp_path / PSEUDONYM_SECRET_FILENAME).exists()
+
+    # Once the writer has created it, the reader resolves the same secret.
+    handler = TokenUsageTelemetryHandler(tmp_path / "token-usage.jsonl", data_dir=tmp_path)
+    event = build_token_usage_event(provider="openai", model_id="gpt-4o")
+    event.thread_store_slug = "raw-thread-slug"
+    asyncio.run(handler.publish(event))
+    secret = read_pseudonym_secret(tmp_path)
+    assert secret is not None and secret
+    assert read_pseudonym_secret(tmp_path) == secret
 
 
 # ── Proxy response telemetry ───────────────────────────────────────────
