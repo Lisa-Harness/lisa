@@ -41,9 +41,15 @@ def _entry(turn: int, **extra: object) -> dict:
     return entry
 
 
-def _seed_thread(threads: Path, entries: list[dict]) -> None:
+def _seed_thread(threads: Path, entries: list[dict], *, stem: str = "adam") -> None:
+    """Write the thread store the reader derives from the slug (or user).
+
+    ``ForensicReader`` resolves the thread file as ``<stem>.current.jsonl``
+    where ``stem`` is ``thread_store_slug`` when given, else ``user_slug``;
+    a thread-scoped read therefore needs the slug-named file.
+    """
     threads.mkdir(parents=True, exist_ok=True)
-    (threads / "adam.current.jsonl").write_text(
+    (threads / f"{stem}.current.jsonl").write_text(
         "\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8"
     )
 
@@ -57,12 +63,165 @@ def _reader(data_dir: Path) -> ForensicReader:
     )
 
 
-def _spend_token_rows(path: Path, events: list) -> None:
-    """Write token rows through the real durable handler, not a fixture."""
+def _spend_token_rows(path: Path, events: list, *, data_dir: Path | None = None) -> None:
+    """Write token rows through the real durable handler, not a fixture.
+
+    ``data_dir`` mirrors production wiring
+    (``runtime.services`` constructs the handler with ``data_dir=``), which
+    is what stamps ``thread_pseudonym_id``. Omitting it reproduces the old
+    blind spot: rows persist with no thread attribution at all, so no
+    thread-scoped read can ever join them.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    handler = TokenUsageTelemetryHandler(path)
+    handler = (
+        TokenUsageTelemetryHandler(path, data_dir=data_dir)
+        if data_dir
+        else TokenUsageTelemetryHandler(path)
+    )
     for event in events:
         asyncio.run(handler.publish(event))
+
+
+def test_thread_scoped_cost_joins_by_pseudonym_not_raw_slug(tmp_path: Path) -> None:
+    """A thread-scoped read joins token rows by their persisted pseudonym.
+
+    Production wires the handler with ``data_dir`` (``runtime.services``),
+    which stamps ``thread_pseudonym_id`` and drops the raw slug before the
+    row reaches disk. The reader used to filter those rows by the raw
+    ``thread_store_slug`` — a key the writer never persists — so every
+    properly attributed row was excluded and per-turn cost read as zero.
+    This regression constructs the writer exactly as production does;
+    omitting ``data_dir`` reproduces the old unattributed-row blind spot.
+    """
+    _seed_thread(tmp_path / "data" / "threads", [_entry(0)], stem="adam--conv-a")
+    mine = build_token_usage_event(
+        provider="p",
+        model_id="my-model",
+        prompt_tokens=100,
+        total_tokens=100,
+        turn_index=0,
+        call_id="call-mine",
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+    )
+    other = build_token_usage_event(
+        provider="p",
+        model_id="other-model",
+        prompt_tokens=900,
+        total_tokens=900,
+        turn_index=0,
+        call_id="call-other",
+        user_slug="adam",
+        thread_store_slug="adam--conv-b",
+    )
+    ledger = tmp_path / "logs" / "token-usage.jsonl"
+    _spend_token_rows(ledger, [mine, other], data_dir=tmp_path)
+
+    # The writer's privacy contract holds on disk: pseudonym present, raw
+    # slug absent from every persisted line.
+    persisted = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    assert len(persisted) == 2
+    for row in persisted:
+        assert "thread_store_slug" not in row
+        assert row["thread_pseudonym_id"].startswith("v1:")
+
+    reader = ForensicReader(
+        tmp_path,
+        thread_dir=tmp_path / "data" / "threads",
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+        resolve_redaction_from_env=False,
+    )
+    bundle = reader.bundle(turns="last")
+    turn = bundle.turns[0]
+    assert turn.total_tokens == 100
+    assert [c.model for c in turn.call_costs] == ["my-model"]
+    out = render_bundle(bundle)
+    assert "other-model" not in out
+    assert "900" not in out
+
+
+def test_thread_scoped_cost_fails_closed_without_a_pseudonym_key(tmp_path: Path) -> None:
+    """No readable key -> cost is unknown, never zero and never another thread's.
+
+    The reader must not create ``.token-usage-pseudonym-key`` to make the
+    join work: a read that mints its own key would attribute nothing (a
+    fresh key joins no existing rows) while mutating the data root it is
+    auditing.
+    """
+    _seed_thread(tmp_path / "data" / "threads", [_entry(0)], stem="adam--conv-a")
+    mine = build_token_usage_event(
+        provider="p",
+        model_id="my-model",
+        prompt_tokens=100,
+        total_tokens=100,
+        turn_index=0,
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+    )
+    ledger = tmp_path / "logs" / "token-usage.jsonl"
+    _spend_token_rows(ledger, [mine], data_dir=tmp_path)
+    key_path = tmp_path / ".token-usage-pseudonym-key"
+    key_path.unlink()
+
+    reader = ForensicReader(
+        tmp_path,
+        thread_dir=tmp_path / "data" / "threads",
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+        resolve_redaction_from_env=False,
+    )
+    bundle = reader.bundle(turns="last")
+
+    assert bundle.turns[0].total_tokens == 0
+    assert not bundle.turns[0].call_costs
+    assert any("thread-scoped cost is unknown" in note for note in bundle.notes)
+    assert not key_path.exists()
+
+
+def test_unstemmed_token_rows_are_counted_not_silent(tmp_path: Path) -> None:
+    """Rows the writer could not attribute are excluded and reported.
+
+    A handler constructed without ``data_dir`` (the pre-fix blind spot) or a
+    writer predating thread attribution persists no pseudonym. A
+    thread-scoped read must exclude those rows and say how many, not let
+    the bundle look complete while evidence is missing.
+    """
+    _seed_thread(tmp_path / "data" / "threads", [_entry(0)], stem="adam--conv-a")
+    attributed = build_token_usage_event(
+        provider="p",
+        model_id="m",
+        prompt_tokens=100,
+        total_tokens=100,
+        turn_index=0,
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+    )
+    unattributed = build_token_usage_event(
+        provider="p",
+        model_id="m",
+        prompt_tokens=50,
+        total_tokens=50,
+        turn_index=0,
+        user_slug="adam",
+    )
+    ledger = tmp_path / "logs" / "token-usage.jsonl"
+    _spend_token_rows(ledger, [attributed, unattributed], data_dir=tmp_path)
+
+    reader = ForensicReader(
+        tmp_path,
+        thread_dir=tmp_path / "data" / "threads",
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+        resolve_redaction_from_env=False,
+    )
+    bundle = reader.bundle(turns="last")
+
+    assert bundle.turns[0].total_tokens == 100
+    assert any(
+        "1 token-usage.jsonl records predate per-thread attribution" in note
+        for note in bundle.notes
+    )
 
 
 def test_streaming_fallback_rows_group_per_call(tmp_path: Path) -> None:

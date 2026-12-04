@@ -53,6 +53,7 @@ __all__ = [
     "OwnedRecords",
     "check_schema_version",
     "filter_owned",
+    "filter_token_usage_owned",
     "filter_window",
     "in_window",
     "parse_ts",
@@ -361,6 +362,60 @@ def filter_owned(
             stem = record.get("thread_store_slug")
             if stem != thread_store_slug:
                 if not stem:
+                    unstemmed += 1
+                continue
+        owned.append(record)
+    return OwnedRecords(records=owned, unowned=unowned, unstemmed=unstemmed)
+
+
+def filter_token_usage_owned(
+    records: list[dict[str, Any]],
+    user_slug: str | None,
+    thread_pseudonym_id: str | None = None,
+) -> OwnedRecords:
+    """Keep token-usage rows owned by ``user_slug`` and, when given, one thread.
+
+    Token rows never carry the raw ``thread_store_slug`` — the writer stamps
+    the data-root-scoped ``thread_pseudonym_id`` and drops the slug before
+    the row reaches disk (see :func:`kernel.token_usage.thread_pseudonym`).
+    A thread-scoped read therefore matches the pseudonym, never the slug:
+    filtering on the raw slug excludes every properly attributed row, which
+    is exactly the blind spot this helper exists to close.
+
+    Ownership semantics mirror :func:`filter_owned`: rows without a
+    ``user_slug`` increment ``unowned``; rows owned by the requested user but
+    carrying no pseudonym increment ``unstemmed`` (written before thread
+    attribution, or by a handler constructed without ``data_dir``); rows of
+    another user or thread are excluded without being counted as legacy. A
+    falsy ``user_slug`` with no pseudonym keeps everything, matching the
+    unscoped whole-root read. A falsy ``user_slug`` with a pseudonym still
+    honours the pseudonym: it names one thread, the same contract
+    :func:`filter_owned` applies to its stem.
+
+    Args:
+        records: Parsed JSONL rows from ``token-usage.jsonl``.
+        user_slug: The requesting user; ``None``/empty means unscoped.
+        thread_pseudonym_id: The expected pseudonym for one thread. ``None``
+            means no thread scope; the caller must not pass a raw slug here.
+
+    Returns:
+        The owned rows plus how many lacked user or thread attribution.
+    """
+    if not user_slug and not thread_pseudonym_id:
+        return OwnedRecords(records=records)
+    owned: list[dict[str, Any]] = []
+    unowned = 0
+    unstemmed = 0
+    for record in records:
+        owner = record.get("user_slug")
+        if user_slug and owner != user_slug:
+            if not owner:
+                unowned += 1
+            continue
+        if thread_pseudonym_id:
+            pseudonym = record.get("thread_pseudonym_id")
+            if pseudonym != thread_pseudonym_id:
+                if not pseudonym:
                     unstemmed += 1
                 continue
         owned.append(record)

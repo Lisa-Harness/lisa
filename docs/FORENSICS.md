@@ -61,6 +61,16 @@ forensic reader can have: it manufactures plausible-looking evidence.
 [`resolve_turn_index`](../kernel/src/kernel/models.py) normalizes raw values
 once, at every publish site.
 
+**Token rows join by pseudonym, not stem.** Token-usage rows never carry the
+raw `thread_store_slug` — the writer stamps the data-root-scoped
+`thread_pseudonym_id` and drops the slug before the row reaches disk. A
+thread-scoped read therefore resolves the expected pseudonym from the
+data-root key (read-only; a forensic read never creates it) and matches that.
+Decision and approval rows keep the raw-stem contract, because those ledgers
+persist the stem directly. When the key is absent or unreadable, a
+thread-scoped cost read reports **unknown** — never zero, and never another
+thread's rows.
+
 ## Two entry points, one renderer
 
 | Caller | Surface |

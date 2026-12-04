@@ -136,6 +136,7 @@ __all__ = [
     "nullable_float",
     "nullable_int",
     "publish_token_usage",
+    "read_pseudonym_secret",
     "thread_pseudonym",
 ]
 
@@ -253,6 +254,34 @@ _PSEUDONYM_DOMAIN = b"lisa-token-usage-thread-v1"
 _PSEUDONYM_PREFIX = "v1:"
 
 
+def _read_pseudonym_secret(data_dir: Path) -> bytes | None:
+    """Return the existing data-root pseudonym secret, or ``None``.
+
+    Read-only: this never creates the key file. A forensic reader must not
+    mutate the data root it is auditing, and creating a key on read would
+    also silently change which rows a later read can attribute (a fresh key
+    joins nothing). Any read failure returns ``None`` so callers fail closed
+    with unattributed rows rather than raising.
+    """
+    try:
+        return (data_dir / PSEUDONYM_SECRET_FILENAME).read_bytes()
+    except OSError:
+        return None
+
+
+def read_pseudonym_secret(data_dir: Path) -> bytes | None:
+    """Return the existing data-root pseudonym secret without creating it.
+
+    Public read-only counterpart to the writer's atomic creation path
+    (:func:`_resolve_pseudonym_secret`). Readers — the forensic reader, the
+    behavioural-signals scan — use this so a read can never create the key
+    as a side effect. ``None`` means the key is absent or unreadable; the
+    caller must treat thread attribution as unresolvable, never fabricate a
+    pseudonym, and never fall back to a raw thread identifier.
+    """
+    return _read_pseudonym_secret(data_dir)
+
+
 def _resolve_pseudonym_secret(data_dir: Path) -> bytes | None:
     """Return the data-root pseudonym secret, creating it atomically if absent.
 
@@ -265,22 +294,16 @@ def _resolve_pseudonym_secret(data_dir: Path) -> bytes | None:
     """
 
     key_path = data_dir / PSEUDONYM_SECRET_FILENAME
-    try:
-        return key_path.read_bytes()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return None
+    secret = _read_pseudonym_secret(data_dir)
+    if secret is not None:
+        return secret
     secret = os.urandom(32)
     try:
         fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         # Another process won the race; reuse its key so every writer in
         # one data root produces the same pseudonym space.
-        try:
-            return key_path.read_bytes()
-        except OSError:
-            return None
+        return _read_pseudonym_secret(data_dir)
     except OSError:
         return None
     with os.fdopen(fd, "wb") as handle:

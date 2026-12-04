@@ -207,7 +207,18 @@ def test_unknown_and_legacy_cache_rows_excluded_as_coverage(tmp_path: Path) -> N
     assert buckets.get("cache_untrusted_zero") == 1
 
 
-def test_report_renders_unknown_dimension_labels(tmp_path: Path) -> None:
+def test_report_renders_unknown_dimension_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report's 14-day window is anchored to the injected clock.
+
+    ``report_cache`` reads the wall clock, while the fixture rows are
+    stamped at a fixed date; once that date drifts more than 14 days into
+    the past the window legitimately excludes them and the report renders
+    "no eligible observations". Pin the clock to the fixture's ``_NOW`` so
+    the test measures rendering, not the passage of real time.
+    """
+    monkeypatch.setattr(cache_report, "_utc_now", lambda: _NOW)
     ledger = tmp_path / "token-usage.jsonl"
     state = tmp_path / "state.json"
     measured = tmp_path / "measured.json"

@@ -4,6 +4,16 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Thread-scoped forensic cost reads now join token rows by their persisted
+  data-root pseudonym instead of the raw thread stem the writer never
+  persists, so per-turn cost is attributed again. The behavioural-signals
+  cost-spike scan gets the same fix and the data root it needs to resolve
+  the pseudonym. Forensic reads resolve the pseudonym key read-only — a
+  read never creates it — and when the key is absent, thread-scoped cost
+  is reported as unknown rather than zero or another thread's spend.
+
 ## [0.6.1] - 2026-11-22
 
 ### Changed
