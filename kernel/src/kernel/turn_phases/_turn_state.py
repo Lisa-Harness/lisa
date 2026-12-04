@@ -194,6 +194,16 @@ class _TurnState:
     """Tool calls dispatched during the current workflow step. Reset to 0
     on every ``transition_stage``; bounded by ``per_step_max_tool_calls``
     as a secondary guard against a model stuck in a tool-calling rut."""
+    stage_checkpoint_step: str = ""
+    """Workflow-step id the soft pre-exhaustion checkpoint was issued for.
+    Empty until the lifecycle resolver fires the checkpoint; the turn loop
+    records the step id here (via the view's issuance fields) so the
+    directive fires at most once per step. Reset to "" on every genuine
+    ``transition_stage`` — the same site as ``step_iteration`` — never on
+    model prose acknowledging the checkpoint."""
+    stage_checkpoint_kind: str = ""
+    """Which per-step budget tripped the checkpoint (``iteration`` or
+    ``tool_calls``), carried for the lifecycle briefing and diagnostics."""
     call_ledger_counts: dict[str, int] = field(default_factory=dict)
     """Snapshot of the per-target ``CallLedger.counts`` for the budget
     briefing. Synced from the ledger after each ``ledger.record`` so the

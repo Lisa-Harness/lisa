@@ -150,6 +150,9 @@ def apply_routing(
     # 1. Per-step counters: the new step gets a full sub-budget.
     state.step_iteration = 0
     state.step_tool_calls = 0
+    # The new step also gets its own soft checkpoint allowance.
+    state.stage_checkpoint_step = ""
+    state.stage_checkpoint_kind = ""
     # 2. Forced-action enforcer state: clear so a completed handoff does not
     # re-fire on the next iteration.
     state.forced_action = None

@@ -12,6 +12,7 @@ import os
 
 import pytest
 from kernel.config import Settings
+from pydantic import ValidationError
 
 # ── Helpers ────────────────────────────────────────────────────────────
 
@@ -85,3 +86,26 @@ def test_lisa_prefix_works_for_bool_field() -> None:
         assert Settings().budget_briefing_enabled is False
     finally:
         del os.environ["LISA_BUDGET_BRIEFING_ENABLED"]
+
+
+def test_checkpoint_ratio_env_parses_with_inline_comment() -> None:
+    """The checkpoint ratios are in the numeric-coercion validator, so an
+    env value carrying an inline comment parses instead of failing."""
+
+    os.environ["STAGE_CHECKPOINT_ITERATION_RATIO"] = "0.9 # tune down"
+    try:
+        assert Settings().stage_checkpoint_iteration_ratio == 0.9
+    finally:
+        del os.environ["STAGE_CHECKPOINT_ITERATION_RATIO"]
+
+
+def test_checkpoint_ratio_out_of_range_is_rejected() -> None:
+    """Ratios are bounded to [0, 1]: an out-of-range value is a validation
+    error, not silently clamped."""
+
+    os.environ["STAGE_CHECKPOINT_TOOL_CALL_RATIO"] = "1.5"
+    try:
+        with pytest.raises(ValidationError):
+            Settings()
+    finally:
+        del os.environ["STAGE_CHECKPOINT_TOOL_CALL_RATIO"]

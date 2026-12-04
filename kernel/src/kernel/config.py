@@ -200,6 +200,25 @@ class Settings(BaseSettings):
     # per-step iteration budget. Override via ``PER_STEP_MAX_TOOL_CALLS``.
     per_step_max_tool_calls: int = 150
 
+    # Soft pre-exhaustion checkpoint ratios. When the current workflow step
+    # has consumed this share of its ``per_step_max_iterations`` /
+    # ``per_step_max_tool_calls`` allowance, the lifecycle resolver issues
+    # one checkpoint directive per step: stop exploratory reads, persist
+    # the current durable artifact, enumerate completed and remaining
+    # work, and hand off with that state (or yield a resumable question).
+    # This fires *before* the hard per-step exhaustion transition so a
+    # long stage converges on a durable artifact instead of being cut
+    # mid-flight with unpersisted work (the 79-iteration turn 1423: five
+    # commits landed, five lost to the context ceiling). 0 disables the
+    # threshold; values are validated to (0, 1]. The checkpoint is NOT
+    # gated by productive-action progress — a mode that already landed a
+    # write receipt is exactly the one that must persist and hand off
+    # before exhaustion, not one exempt from checkpointing.
+    # Override via ``STAGE_CHECKPOINT_ITERATION_RATIO`` /
+    # ``STAGE_CHECKPOINT_TOOL_CALL_RATIO``.
+    stage_checkpoint_iteration_ratio: float = Field(default=0.80, ge=0.0, le=1.0)
+    stage_checkpoint_tool_call_ratio: float = Field(default=0.80, ge=0.0, le=1.0)
+
     # ── Turn runner: completion budgets ──────────────────────────────
     # Seconds without a streamed chunk before ``_collect_stream`` aborts
     # the generation and the turn falls back to an error completion. The
@@ -576,6 +595,8 @@ class Settings(BaseSettings):
         "delegation_grace_seconds",
         "per_step_max_iterations",
         "per_step_max_tool_calls",
+        "stage_checkpoint_iteration_ratio",
+        "stage_checkpoint_tool_call_ratio",
         "turn_completion_max_tokens",
         "forced_action_non_compliant_cap",
         "stage_nudge_threshold",
