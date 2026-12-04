@@ -109,6 +109,9 @@ def resume_after_pause(saved: TurnContinuation, note: str) -> TurnContinuation:
         # a fresh stage budget, matching a new turn's counter reset.
         state.step_iteration = 0
         state.step_tool_calls = 0
+        # A resumed step gets its own checkpoint allowance too.
+        state.stage_checkpoint_step = ""
+        state.stage_checkpoint_kind = ""
         base = saved.base_turn_budget or saved.turn_budget
         update["max_iterations"] = saved.max_iterations + (
             saved.base_max_iterations or saved.max_iterations

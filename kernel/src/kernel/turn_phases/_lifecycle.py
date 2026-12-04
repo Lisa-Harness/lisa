@@ -39,6 +39,7 @@ cutover.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -86,6 +87,11 @@ class ContinueAction:
     """
 
     nudge: str = ""
+    # Soft pre-exhaustion checkpoint metadata. The turn loop records
+    # issuance here so the directive fires at most once per workflow
+    # step; the fields are cleared on a genuine ``transition_stage``.
+    stage_checkpoint_kind: str = ""
+    stage_checkpoint_step: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +224,12 @@ class LifecycleResolverSettings:
     max_tool_iterations: int
     per_step_max_iterations: int
     per_step_max_tool_calls: int
+    # Soft pre-exhaustion checkpoint ratios (0 disables each). The
+    # checkpoint fires once per workflow step when the step has consumed
+    # this share of its per-step allowance, before the hard exhaustion
+    # transition below it.
+    stage_checkpoint_iteration_ratio: float
+    stage_checkpoint_tool_call_ratio: float
     stage_nudge_threshold: int
     stage_nudge_cap: int
     # Unified forced-action enforcer cap (Phase 5): non-compliant tool
@@ -315,6 +327,15 @@ class _TurnStateView:
     forced_action_exempt: bool = False
     # Handoff-loop backstop: total mid-turn mode handoffs this turn.
     handoff_count: int = 0
+    # Soft pre-exhaustion checkpoint issuance, tracked structurally so it
+    # fires at most once per workflow step and resets only on a genuine
+    # ``transition_stage``. ``stage_checkpoint_step`` is the step id the
+    # checkpoint was issued for; ``stage_checkpoint_kind`` names which
+    # budget (``iteration`` / ``tool_calls``) tripped it, for the briefing.
+    # Never inferred from model prose: a model that acknowledges the
+    # checkpoint in text does not reset it.
+    stage_checkpoint_step: str = ""
+    stage_checkpoint_kind: str = ""
     # Operator-initiated terminal signal (Phase: pause/stop/terminate).
     # One of ``""``, ``"pause"``, ``"stop"``, ``"terminate"``. Empty means no
     # operator signal is pending; the resolver ignores it. Polled once per
@@ -933,6 +954,90 @@ def _resolve_priority_action(
     )
 
 
+def _stage_checkpoint_action(
+    *,
+    state: _TurnStateView,
+    settings: LifecycleResolverSettings,
+    workflow_position: _WorkflowPositionLike | None,
+) -> LifecycleAction | None:
+    """Resolve the soft pre-exhaustion checkpoint (priority 3c).
+
+    Fires once per workflow step when the step has consumed the configured
+    share of its per-step iteration or tool-call allowance — *before* the
+    hard per-step exhaustion transition (priority 4) so a long stage
+    converges on a durable artifact instead of being cut mid-flight with
+    unpersisted work. The directive tells the model to stop exploratory
+    reads, persist what it has, enumerate completed and remaining work,
+    and hand off with that state (or yield a resumable question when the
+    stage's required output does not exist yet).
+
+    Deliberately NOT gated by ``_productive_action_in_progress``: a mode
+    that already landed a verified write (e.g. ``coding_execute`` mid-way
+    through a multi-commit plan) is exactly the one that must persist and
+    hand off before exhaustion — the stuck-in-stage cap and nudge exempt
+    such modes because they normally finish in place, but the checkpoint
+    exists for the case where they cannot.
+
+    Boundary: ``ceil(ratio * limit)`` iterations/calls. A ratio of 0.8 on
+    a 75-iteration allowance fires at 60; on 150 tool calls at 120. A
+    ratio of 0 disables that threshold. The step id keys the one-shot
+    guard: issuance resets only on a genuine ``transition_stage``, never
+    on model prose.
+    """
+    step_id = workflow_position.current_step_id if workflow_position is not None else ""
+    if not step_id or state.stage_checkpoint_step == step_id:
+        return None
+    iteration_limit = settings.per_step_max_iterations
+    tool_call_limit = settings.per_step_max_tool_calls
+    # Pre-exhaustion only: once the hard per-step predicate is already
+    # true, the honest outcome is the forced transition (priority 4), not
+    # a checkpoint directive that would mask the exhaustion the operator
+    # needs to see. The checkpoint exists to fire *before* that point.
+    if state.step_iteration >= iteration_limit or state.step_tool_calls >= tool_call_limit:
+        return None
+    iteration_threshold = _checkpoint_threshold(
+        settings.stage_checkpoint_iteration_ratio, iteration_limit
+    )
+    tool_call_threshold = _checkpoint_threshold(
+        settings.stage_checkpoint_tool_call_ratio, tool_call_limit
+    )
+    kind = ""
+    if iteration_threshold and state.step_iteration >= iteration_threshold:
+        kind = "iteration"
+    elif tool_call_threshold and state.step_tool_calls >= tool_call_threshold:
+        kind = "tool_calls"
+    if not kind:
+        return None
+    return ContinueAction(
+        nudge=(
+            f"Stage checkpoint ({kind} budget at "
+            f"{state.step_iteration}/{iteration_limit} iterations, "
+            f"{state.step_tool_calls}/{tool_call_limit} tool calls): stop "
+            "exploratory reads now. Persist the current durable artifact or "
+            "checkpoint immediately, enumerate completed and remaining "
+            "acceptance items, then call transition_stage with that state "
+            "when the stage's required output exists — otherwise call yield "
+            "with a resumable checkpoint question. Do not begin another "
+            "broad read or commit batch."
+        ),
+        stage_checkpoint_kind=kind,
+        stage_checkpoint_step=step_id,
+    )
+
+
+def _checkpoint_threshold(ratio: float, limit: int) -> int:
+    """Return the checkpoint threshold in whole units, 0 when disabled.
+
+    ``ceil(ratio * limit)`` so the checkpoint fires at or before the hard
+    cap for every ratio in (0, 1]: a 0.8 ratio on 75 fires at 60, and a
+    1.0 ratio fires at the cap itself (the last pre-exhaustion iteration).
+    A 0 ratio or a non-positive limit disables the threshold.
+    """
+    if ratio <= 0.0 or limit <= 0:
+        return 0
+    return max(1, math.ceil(ratio * limit))
+
+
 def _resolve_cap_action(
     *,
     mode_id: str,
@@ -941,10 +1046,11 @@ def _resolve_cap_action(
     settings: LifecycleResolverSettings,
     workflow_position: _WorkflowPositionLike | None,
 ) -> LifecycleAction | None:
-    """Run the cap-path resolvers (lifecycle sections 3, 3b, and 4).
+    """Run the cap-path resolvers (lifecycle sections 3, 3b, 3c, and 4).
 
-    Order: global iteration cap, resource-budget exhaustion, per-step
-    budget exhaustion. Each returns ``None`` when its cap is not hit.
+    Order: global iteration cap, resource-budget exhaustion, soft
+    pre-exhaustion checkpoint, per-step budget exhaustion. Each returns
+    ``None`` when its gate does not apply.
     """
     if state.iteration >= settings.max_tool_iterations:
         return _cap_pause_or_terminate(
@@ -961,6 +1067,14 @@ def _resolve_cap_action(
             pause_reason="turn budget exhausted (tool calls / tokens / wall time)",
             terminate_reason="turn budget exhausted (action mode, no yield escape)",
         )
+
+    checkpoint = _stage_checkpoint_action(
+        state=state,
+        settings=settings,
+        workflow_position=workflow_position,
+    )
+    if checkpoint is not None:
+        return checkpoint
 
     return _per_step_budget_action(
         state=state,
@@ -1003,6 +1117,15 @@ def resolve_lifecycle_action(
     3b. **Resource-budget exhaustion** — the ``TurnBudget`` (tool calls /
        tokens / wall time) is exhausted. Forces a yield (or finish for action
        modes). (Phase 4.)
+    3c. **Soft pre-exhaustion checkpoint** — the current workflow step has
+       consumed the configured share of its per-step iteration or tool-call
+       allowance (``stage_checkpoint_iteration_ratio`` /
+       ``stage_checkpoint_tool_call_ratio``). One ``ContinueAction`` per step
+       with a checkpoint directive: persist the durable artifact, enumerate
+       completed and remaining work, hand off with that state (or yield a
+       resumable question). Deliberately not gated by productive-action
+       progress: a mode that already landed a verified write is exactly the
+       one that must persist and hand off before exhaustion.
     4. **Per-step budget exhausted** — the current workflow step consumed its
        ``per_step_max_iterations`` / ``per_step_max_tool_calls``. If there is a
        next step, force a ``TransitionAction`` to it (the old

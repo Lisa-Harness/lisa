@@ -64,6 +64,11 @@ class _State:
     # Error-streak inputs (stage nudge enrichment).
     consecutive_tool_errors: int = 0
     last_error_tool: str = ""
+    # Soft pre-exhaustion checkpoint issuance (defaults match
+    # _TurnStateView): the step id the checkpoint was issued for, and which
+    # budget tripped it.
+    stage_checkpoint_step: str = ""
+    stage_checkpoint_kind: str = ""
 
 
 @dataclass
@@ -96,6 +101,8 @@ def _settings(**overrides: object) -> LifecycleResolverSettings:
         "max_tool_iterations": 15,
         "per_step_max_iterations": 8,
         "per_step_max_tool_calls": 12,
+        "stage_checkpoint_iteration_ratio": 0.8,
+        "stage_checkpoint_tool_call_ratio": 0.8,
         "stage_nudge_threshold": 4,
         "stage_nudge_cap": 6,
         "forced_action_non_compliant_cap": 3,
@@ -405,6 +412,246 @@ def test_per_step_budget_exhausted_no_next_step_falls_through() -> None:
     # No next step → not a transition; falls through to default continue
     # (the global cap would catch it if iteration were high).
     assert isinstance(action, ContinueAction)
+
+
+# ── Soft pre-exhaustion checkpoint ───────────────────────────────────────
+
+
+def test_checkpoint_fires_at_iteration_threshold_before_hard_cap() -> None:
+    """0.8 of an 8-iteration allowance fires the checkpoint at 7, not 9.
+
+    ``ceil(0.8 * 8) = 7``: the checkpoint must precede the hard per-step
+    transition (which fires at 9) so the stage converges on a durable
+    artifact instead of being cut mid-flight.
+    """
+    action = resolve_lifecycle_action(
+        state=_State(step_iteration=7, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == "iteration"
+    assert action.stage_checkpoint_step == "s1"
+    assert "Stage checkpoint" in action.nudge
+
+
+def test_checkpoint_fires_at_tool_call_threshold() -> None:
+    """0.8 of a 12-call allowance fires the checkpoint at 10 calls."""
+    action = resolve_lifecycle_action(
+        state=_State(step_iteration=1, step_tool_calls=10),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_tool_calls=12,
+            stage_checkpoint_tool_call_ratio=0.8,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == "tool_calls"
+
+
+def test_checkpoint_boundary_is_ceiling_of_ratio_times_limit() -> None:
+    """The threshold is ``ceil(ratio * limit)`` — 6 of 8 at 0.75, not 5."""
+    action = resolve_lifecycle_action(
+        state=_State(step_iteration=6, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.75,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == "iteration"
+    below = resolve_lifecycle_action(
+        state=_State(step_iteration=5, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.75,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(below, ContinueAction)
+    assert below.stage_checkpoint_kind == ""
+
+
+def test_checkpoint_fires_once_per_step() -> None:
+    """Issuance is keyed by step id: a second call for the same step is silent."""
+    settings = _settings(
+        per_step_max_iterations=8,
+        stage_checkpoint_iteration_ratio=0.8,
+    )
+    first = resolve_lifecycle_action(
+        state=_State(step_iteration=7, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=settings,
+        workflow_position=_Instance(),
+    )
+    assert isinstance(first, ContinueAction)
+    assert first.stage_checkpoint_step == "s1"
+    # The turn loop records issuance onto the state; the resolver then
+    # sees the step id and stays silent for the same step.
+    second = resolve_lifecycle_action(
+        state=_State(
+            step_iteration=8,
+            step_tool_calls=0,
+            stage_checkpoint_step="s1",
+            stage_checkpoint_kind="iteration",
+        ),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=settings,
+        workflow_position=_Instance(),
+    )
+    assert isinstance(second, ContinueAction)
+    assert second.stage_checkpoint_step == ""
+
+
+def test_checkpoint_resets_on_stage_transition() -> None:
+    """A new step id gets its own checkpoint even mid-flight."""
+    action = resolve_lifecycle_action(
+        state=_State(
+            step_iteration=7,
+            step_tool_calls=0,
+            stage_checkpoint_step="s1",
+            stage_checkpoint_kind="iteration",
+        ),
+        mode_id="coding",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=_Instance(
+            current_step_id="s2",
+            current_mode_id="coding",
+        ),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_step == "s2"
+
+
+def test_checkpoint_not_gated_by_productive_action_progress() -> None:
+    """A mode with a verified write receipt still gets the checkpoint.
+
+    This is the regression for the 79-iteration turn: ``coding_execute``
+    mid-way through a multi-commit plan has ``action_tool_ids`` non-empty
+    and ``has_write_receipt=True``. The stuck-in-stage cap and nudge exempt
+    such modes (they normally finish in place), but the checkpoint exists
+    precisely for the case where they cannot — gating it on productive
+    progress would ship the feature inert for the mode that needs it.
+    """
+    action = resolve_lifecycle_action(
+        state=_State(
+            step_iteration=7,
+            step_tool_calls=0,
+            action_tool_ids=frozenset({"coding_commit"}),
+            has_write_receipt=True,
+        ),
+        mode_id="coding_execute",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == "iteration"
+    assert action.stage_checkpoint_step == "s1"
+
+
+def test_checkpoint_disabled_by_zero_ratio() -> None:
+    """A 0 ratio disables the threshold; the step runs to its hard cap."""
+    action = resolve_lifecycle_action(
+        state=_State(step_iteration=7, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.0,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == ""
+
+
+def test_checkpoint_below_threshold_stays_silent() -> None:
+    """Under the threshold the resolver returns a plain continue."""
+    action = resolve_lifecycle_action(
+        state=_State(step_iteration=3, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == ""
+
+
+def test_checkpoint_yields_priority_to_global_cap_and_budget() -> None:
+    """Hard ceilings keep their honest outcome; the checkpoint never
+    converts a real exhaustion into another iteration of work."""
+    # Global iteration cap wins.
+    capped = resolve_lifecycle_action(
+        state=_State(iteration=15, step_iteration=7, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            max_tool_iterations=15,
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(capped, PauseAction)
+    # Resource-budget exhaustion wins.
+    exhausted = resolve_lifecycle_action(
+        state=_State(
+            step_iteration=7,
+            step_tool_calls=0,
+            budget_exhausted=True,
+        ),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=_Instance(),
+    )
+    assert isinstance(exhausted, PauseAction)
+
+
+def test_checkpoint_without_workflow_position_stays_silent() -> None:
+    """No step id (no workflow instance) means no checkpoint: there is no
+    step boundary to key issuance to, and the existing caps still apply."""
+    action = resolve_lifecycle_action(
+        state=_State(step_iteration=7, step_tool_calls=0),
+        mode_id="search",
+        mode_yield_policy=YieldPolicy(),
+        settings=_settings(
+            per_step_max_iterations=8,
+            stage_checkpoint_iteration_ratio=0.8,
+        ),
+        workflow_position=None,
+    )
+    assert isinstance(action, ContinueAction)
+    assert action.stage_checkpoint_kind == ""
 
 
 # ── Stuck-in-stage cap (unified across mode kinds) ─────────────────────────

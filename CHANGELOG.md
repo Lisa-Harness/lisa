@@ -4,6 +4,20 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Soft pre-exhaustion stage checkpoints. When a workflow step has consumed
+  the configured share of its per-step iteration or tool-call allowance
+  (``STAGE_CHECKPOINT_ITERATION_RATIO`` / ``STAGE_CHECKPOINT_TOOL_CALL_RATIO``,
+  default 0.8, 0 disables), the lifecycle resolver issues one directive per
+  step: stop exploratory reads, persist the current durable artifact,
+  enumerate completed and remaining work, and hand off with that state (or
+  yield a resumable question). The checkpoint fires before the hard per-step
+  exhaustion transition and is deliberately not gated by productive-action
+  progress — a mode that already landed a verified write is exactly the one
+  that must persist and hand off before exhaustion. Hard ceilings (global
+  iteration cap, resource-budget exhaustion) keep their honest outcomes.
+
 ### Fixed
 
 - Thread-scoped forensic cost reads now join token rows by their persisted

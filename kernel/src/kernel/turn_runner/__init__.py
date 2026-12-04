@@ -2906,6 +2906,8 @@ async def _resolve_iteration_lifecycle(
         max_tool_iterations=max_tool_iterations,
         per_step_max_iterations=per_step_max_iterations,
         per_step_max_tool_calls=per_step_max_tool_calls,
+        stage_checkpoint_iteration_ratio=_kernel_settings.stage_checkpoint_iteration_ratio,
+        stage_checkpoint_tool_call_ratio=_kernel_settings.stage_checkpoint_tool_call_ratio,
         stage_nudge_threshold=_kernel_settings.stage_nudge_threshold,
         stage_nudge_cap=_kernel_settings.stage_nudge_cap,
         forced_action_non_compliant_cap=_kernel_settings.forced_action_non_compliant_cap,
@@ -2942,6 +2944,8 @@ async def _resolve_iteration_lifecycle(
         ),
         handoff_count=state.handoff_count,
         operator_signal=_operator_signal,
+        stage_checkpoint_step=state.stage_checkpoint_step,
+        stage_checkpoint_kind=state.stage_checkpoint_kind,
         action_tool_ids=frozenset(state.action_tool_ids),
         has_write_receipt=any(
             r.capability_id in state.action_tool_ids
@@ -2969,6 +2973,15 @@ async def _resolve_iteration_lifecycle(
         workflow_position=_active_position_for_resolver,
         recovery_records=_open_records,
     )
+
+    # Record checkpoint issuance structurally so the directive fires at
+    # most once per workflow step: the resolver reads the step id from the
+    # view, and the loop persists the issuance onto the mutable state here.
+    # Model prose acknowledging the checkpoint does not clear it.
+    _checkpoint_step = getattr(_lifecycle_action, "stage_checkpoint_step", "")
+    if _checkpoint_step:
+        state.stage_checkpoint_step = _checkpoint_step
+        state.stage_checkpoint_kind = getattr(_lifecycle_action, "stage_checkpoint_kind", "")
 
     # ── Turn decision telemetry ──────────────────────────────────
     if hooks.context_seams.event_bus is not None:
@@ -8172,6 +8185,9 @@ def _apply_lifecycle_action(
         # Reset per-step counters for the new step.
         state.step_iteration = 0
         state.step_tool_calls = 0
+        # Reset checkpoint issuance: the new step gets its own checkpoint.
+        state.stage_checkpoint_step = ""
+        state.stage_checkpoint_kind = ""
         log.info(
             "turn lifecycle: resolver forced transition target=%s "
             "(mode=%s, iteration=%d, reason=%s)",
@@ -10277,6 +10293,8 @@ def _prepare_turn_loop(
             state.chain_satisfied.update(mode_config.satisfies_intents)
         state.step_iteration = 0
         state.step_tool_calls = 0
+        state.stage_checkpoint_step = ""
+        state.stage_checkpoint_kind = ""
     return _TurnLoopSetup(
         record_model_usage=_wire_record_model_usage(
             state=state,
