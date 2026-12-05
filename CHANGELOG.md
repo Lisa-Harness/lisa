@@ -28,6 +28,13 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ### Fixed
 
+- Evidence-domain guidance: `coding_*` tools address the repository or
+  an owned worktree, `storage.*` tools address the Lisa storage sandbox, and
+  a "not found" in one domain is not evidence of absence in the other.
+  Missing-file findings must name the domain and resolved path checked;
+  ambiguous references require checking both domains or marking the
+  finding unverified. Added as a durable debugging-workflow rule (the
+  operational mode guidance lives in the external coding pack).
 - Startup auto-install now names every failed required pack in the
   startup error, not only the last one. Fail-closed semantics stand (any
   failure aborts startup); with two broken packs the operator previously
