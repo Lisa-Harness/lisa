@@ -20,7 +20,13 @@ chain head periodically to an external notary or WORM store; the
 
 The verification walks the whole store (every sealed segment is
 decompressed), so it is an on-demand integrity audit — never part of a
-per-read path.
+per-read path. Beyond the human-readable ``divergences`` lines, the result
+carries a bounded structural triage: every divergence is classified into
+exactly one category (``malformed_entry``, ``missing_link``,
+``predecessor_mismatch``, ``unreadable_segment``, ``seal_hash_mismatch``)
+with its segment, line, and turn, so an operator can group the damage
+without parsing prose. Triage never includes conversation content —
+only positions, turns, and truncated hashes.
 """
 
 from __future__ import annotations
@@ -33,7 +39,41 @@ from typing import Any
 
 from sdk.thread._backend import _read_index, _segment_paths
 
-__all__ = ["ChainVerification", "verify_chain"]
+__all__ = ["ChainDivergence", "ChainVerification", "verify_chain"]
+
+#: Cap on structured triage rows kept on ``ChainVerification``. The full
+#: per-category counts (``triage_counts``) are never capped; only the
+#: row list is, so a massively damaged store still reports every category
+#: total without an unbounded result object.
+TRIAGE_LIMIT = 50
+
+#: The one category every divergence falls into. Read-only triage groups
+#: damage by shape so an operator can act without re-parsing prose.
+TRIAGE_CATEGORIES = (
+    "malformed_entry",
+    "missing_link",
+    "predecessor_mismatch",
+    "unreadable_segment",
+    "seal_hash_mismatch",
+)
+
+
+@dataclass(frozen=True)
+class ChainDivergence:
+    """One divergence, classified and located — no conversation content.
+
+    ``segment`` is ``"active segment"`` or ``"sealed segment <seg_id>"``;
+    ``line`` is the 1-based position inside that segment; ``turn`` is the
+    entry's recorded turn when the damaged line parsed as an entry, else
+    ``None``. ``detail`` is the same human-readable text as the matching
+    ``divergences`` row.
+    """
+
+    category: str
+    segment: str
+    line: int = 0
+    turn: int | None = None
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -63,6 +103,13 @@ class ChainVerification:
     #: Every divergence found (verification continues after the first so a
     #: single audit reports the full damage, bounded by the store size).
     divergences: list[str] = field(default_factory=list)
+    #: Structured triage rows, bounded by ``TRIAGE_LIMIT`` and ordered as
+    #: found. Classifies each divergence for grouping by segment and turn.
+    triage: list[ChainDivergence] = field(default_factory=list)
+    #: Full per-category divergence counts (never capped). The audit keys
+    #: an operator's next action on these, so a count beyond the row cap
+    #: must still be exact.
+    triage_counts: dict[str, int] = field(default_factory=dict)
 
 
 def _entry_sha256(raw_line: str) -> str:
@@ -123,7 +170,11 @@ def verify_chain(base_path: Path) -> ChainVerification:
     for record in records:
         lines = _iter_sealed_lines(paths.base, record.seg_id)
         if not lines and (record.bytes_raw or record.bytes_zst):
-            walk.diverge(f"sealed segment {record.seg_id}: unreadable or empty")
+            walk.diverge(
+                f"sealed segment {record.seg_id}: unreadable or empty",
+                category="unreadable_segment",
+                segment=f"sealed segment {record.seg_id}",
+            )
             continue
         walk.entries(lines, f"sealed segment {record.seg_id}")
         walk.seal(record, lines)
@@ -150,12 +201,38 @@ class _ChainWalk:
         self._verified_seals = 0
         self._unchained_seals = 0
         self._divergences: list[str] = []
+        self._triage: list[ChainDivergence] = []
+        self._triage_counts: dict[str, int] = {}
         self._prev_hash: str | None = None
         self._seen_any_chained = False
 
-    def diverge(self, message: str) -> None:
+    def diverge(
+        self,
+        message: str,
+        *,
+        category: str,
+        segment: str,
+        line: int = 0,
+        turn: int | None = None,
+    ) -> None:
+        """Record one divergence with its structural classification.
+
+        ``category`` must be one of ``TRIAGE_CATEGORIES``; the counts are
+        exact even when the row list is capped at ``TRIAGE_LIMIT``.
+        """
         self._ok = False
         self._divergences.append(message)
+        self._triage_counts[category] = self._triage_counts.get(category, 0) + 1
+        if len(self._triage) < TRIAGE_LIMIT:
+            self._triage.append(
+                ChainDivergence(
+                    category=category,
+                    segment=segment,
+                    line=line,
+                    turn=turn,
+                    detail=message,
+                )
+            )
 
     def entries(self, lines: list[str], where: str) -> None:
         """Check one segment's raw lines against their committed links."""
@@ -167,7 +244,12 @@ class _ChainWalk:
                 if not isinstance(entry, dict):
                     raise ValueError("not a JSON object")
             except ValueError:
-                self.diverge(f"{where} line {position}: malformed entry (raw bytes changed?)")
+                self.diverge(
+                    f"{where} line {position}: malformed entry (raw bytes changed?)",
+                    category="malformed_entry",
+                    segment=where,
+                    line=position,
+                )
                 self._prev_hash = line_hash
                 continue
             link = str(entry.get("prev_entry_sha256") or "")
@@ -176,7 +258,11 @@ class _ChainWalk:
                 if self._seen_any_chained:
                     self.diverge(
                         f"{where} line {position} (turn {turn}): chain link missing "
-                        "mid-history — entry removed or rewritten"
+                        "mid-history — entry removed or rewritten",
+                        category="missing_link",
+                        segment=where,
+                        line=position,
+                        turn=turn if isinstance(turn, int) else None,
                     )
                 else:
                     self._unchained_entries += 1
@@ -186,7 +272,11 @@ class _ChainWalk:
                     self.diverge(
                         f"{where} line {position} (turn {turn}): chain link does not "
                         f"match predecessor's hash (expected {self._prev_hash[:12]}…, "
-                        f"found {link[:12]}…)"
+                        f"found {link[:12]}…)",
+                        category="predecessor_mismatch",
+                        segment=where,
+                        line=position,
+                        turn=turn if isinstance(turn, int) else None,
                     )
                 self._chained_entries += 1
             self._prev_hash = line_hash
@@ -199,7 +289,9 @@ class _ChainWalk:
         if lines and _entry_sha256(lines[-1]) != record.tail_sha256:
             self.diverge(
                 f"sealed segment {record.seg_id}: index terminal hash does not "
-                "match the segment's raw terminal line"
+                "match the segment's raw terminal line",
+                category="seal_hash_mismatch",
+                segment=f"sealed segment {record.seg_id}",
             )
             return
         self._verified_seals += 1
@@ -214,4 +306,6 @@ class _ChainWalk:
             unchained_seals=self._unchained_seals,
             first_divergence=self._divergences[0] if self._divergences else "",
             divergences=list(self._divergences),
+            triage=list(self._triage),
+            triage_counts=dict(self._triage_counts),
         )
