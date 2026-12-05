@@ -280,6 +280,7 @@ class RuntimeResources:
         self._mcp_warm_configs: list[Any] = []
         self._mcp_cold_configs: list[Any] = []
         self._declared_capability_prefixes: frozenset[str] = frozenset()
+        self._active_pack_owner_ids: frozenset[str] = frozenset()
         self._proxy_configs: list[Any] = []
         self._proxy_pool: Any = None
         self._proxy_routes: dict[str, Any] = {}
@@ -368,6 +369,26 @@ class RuntimeResources:
     @property
     def declared_capability_prefixes(self) -> frozenset[str]:
         return self._declared_capability_prefixes
+
+    def set_active_pack_owner_ids(self, owner_ids: Iterable[str]) -> None:
+        """Record the session's active-pack owner ids (sync).
+
+        The operation catalog is process-global — populated by the content
+        child's entry-point scan over every *installed* pack — while
+        activation is per-session. The capability projection filters
+        operation advertisement on this set so an inactive pack's
+        operations (whose backends never compiled) are not advertised and
+        then fail at dispatch. Recorded at compile time, next to the
+        inactive-owner warning, so the filter and the diagnostic derive
+        from the same discovery.
+        """
+        self._active_pack_owner_ids = frozenset(
+            owner.strip().lower() for owner in owner_ids if owner and owner.strip()
+        )
+
+    @property
+    def active_pack_owner_ids(self) -> frozenset[str]:
+        return self._active_pack_owner_ids
 
     def set_proxy_configs(self, configs: list[Any]) -> None:
         """Set compiled provider proxy configs (sync — no process creation)."""

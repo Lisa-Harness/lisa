@@ -278,10 +278,20 @@ def _install_required_specs(
     runtime: HostRuntime,
     resolved: list[tuple[str, str, bool, str]],
 ) -> list[str]:
+    """Install every resolved spec, aggregating bounded diagnostics.
+
+    Fail-closed stands: any failed required pack aborts startup. But the
+    operator must see every failure, not only the last one — with two
+    broken packs the first error was silently dropped, so the operator
+    fixed the second and hit the first on the next boot. Each failure is
+    logged at ERROR as it happens and carried into the aggregate
+    ``RuntimeError``; diagnostics are bounded per pack so a verbose
+    installer cannot balloon the startup error.
+    """
     from runtime.commands._packs import run_pack_install_sync
 
     installed_now: list[str] = []
-    last_error = ""
+    failures: list[str] = []
     for pack_name, spec, editable, source_label in resolved:
         logger.info(
             "auto-install: required pack %r missing; installing from %s (%s, editable=%s)",
@@ -294,11 +304,12 @@ def _install_required_specs(
         if ok:
             installed_now.append(pack_name)
             continue
-        last_error = detail
         logger.error("auto-install: failed to install %r:\n%s", pack_name, detail)
-    if last_error:
+        failures.append(f"{pack_name}: {detail}")
+    if failures:
         raise RuntimeError(
-            f"auto-install: required pack(s) missing and install failed. Last error:\n{last_error}"
+            "auto-install: required pack(s) missing and install failed. "
+            f"{len(failures)} failure(s):\n" + "\n".join(failures)
         )
     return installed_now
 

@@ -928,6 +928,27 @@ def _resolved_mcp_env(runtime: HostRuntime, workspace_root: str) -> dict[str, st
     return resolved
 
 
+def active_pack_owner_ids(discovery: _FrameworkDiscovery) -> frozenset[str]:
+    """Return the normalized owner ids of every pack this session activated.
+
+    Both id forms the catalog can carry are included — the full
+    distribution name (``lisa-pack-memory``) and the bare directory slug
+    (``memory``) — because site-packages content roots lack the root
+    ``pyproject`` the package inference prefers. This is the set the
+    capability projection filters on: an operation whose owner is absent
+    never compiled a backend, so advertising it only produces a dispatch
+    failure mid-turn.
+    """
+    owners: set[str] = set()
+    for entry in discovery.pack_specs:
+        package_name = infer_pack_package_name(entry.root)
+        if package_name:
+            normalized = normalize_pack_name(package_name)
+            owners.add(normalized)
+            owners.add(normalized.removeprefix("lisa-pack-"))
+    return frozenset(owners)
+
+
 def _warn_inactive_pack_owners(
     runtime: HostRuntime,
     discovery: _FrameworkDiscovery,
@@ -1530,6 +1551,11 @@ def compile_mcp_configs(
         str(spec.capability) for spec in discovery.host_specs if getattr(spec, "capability", None)
     )
     runtime.resources.set_declared_capability_prefixes(declared_capabilities)
+
+    # The capability projection filters on the same active-owner set the
+    # warning derives from, so the model-facing surface and the operator
+    # diagnostic can never disagree about which packs are live.
+    runtime.resources.set_active_pack_owner_ids(active_pack_owner_ids(discovery))
 
     _warn_inactive_pack_owners(runtime, discovery)
 

@@ -28,6 +28,20 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ### Fixed
 
+- Startup auto-install now names every failed required pack in the
+  startup error, not only the last one. Fail-closed semantics stand (any
+  failure aborts startup); with two broken packs the operator previously
+  fixed the second and hit the first on the next boot.
+- Inactive-pack operations are no longer advertised to the model. The
+  operation catalog is process-global (every *installed* pack's
+  operations are registered) while activation is per-session, so an
+  inactive pack's operations were advertised and then failed at dispatch
+  with a "not registered" backend error. The capability projection now
+  filters on the session's active-pack owner set — injected per call by
+  the host, never stored on shared catalog state — and the existing
+  startup warning keeps its role as the operator-facing diagnostic. The
+  filter matches both owner id forms (full distribution name and bare
+  slug) so an active pack is never dropped over an id-form mismatch.
 - Thread-scoped forensic cost reads now join token rows by their persisted
   data-root pseudonym instead of the raw thread stem the writer never
   persists, so per-turn cost is attributed again. The behavioural-signals

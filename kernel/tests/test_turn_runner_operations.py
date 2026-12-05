@@ -88,6 +88,87 @@ def test_build_operation_tool_schemas_filters_by_mode() -> None:
     assert "recall_memory" in default_names
 
 
+def test_operation_advertisement_filters_inactive_pack_owners() -> None:
+    """An inactive pack's operations are not advertised; active ones are.
+
+    The catalog is process-global (every *installed* pack's operations are
+    registered), while activation is per-session. Without the filter an
+    inactive pack's operations are advertised and then fail at dispatch
+    with a "not registered" backend error (2026-11-02 WiDWebsite profile:
+    memory operations live, ``lisa-memory`` never compiled, writes lost).
+    """
+    catalog = get_operation_catalog()
+    assert catalog, "test requires a populated operation catalog"
+
+    # Find a pack-owned operation to filter on: one whose owner id names a
+    # pack (kernel-owned operations carry no owner and always pass).
+    pack_owned = {
+        op_id: getattr(defn, "owner_id", "") or getattr(defn, "pack_id", "")
+        for op_id, defn in catalog.items()
+    }
+    owned_ids = {op_id for op_id, owner in pack_owned.items() if owner}
+    if not owned_ids:
+        pytest.skip("no pack-owned operations in the catalog")
+    sample_op = min(owned_ids)
+    sample_owner = pack_owned[sample_op]
+
+    # With the owner active, its operations are advertised. The query uses
+    # tools_authoritative=False so the owner filter is the only gate — the
+    # sample operation may not be bound to the "default" mode.
+    active = build_operation_tool_schemas(
+        "default", tools_authoritative=False, active_owner_ids=frozenset({sample_owner})
+    )
+    active_names = {s["function"]["name"] for s in active}
+    assert sample_op in active_names
+
+    # With a different owner active, the sample pack's operations are not.
+    other = build_operation_tool_schemas(
+        "default",
+        tools_authoritative=False,
+        active_owner_ids=frozenset({"lisa-pack-not-installed-anywhere"}),
+    )
+    other_names = {s["function"]["name"] for s in other}
+    assert sample_op not in other_names
+
+    # None keeps the historical behavior: every catalog operation passes
+    # the mode gates regardless of owner.
+    unfiltered = build_operation_tool_schemas(
+        "default", tools_authoritative=False, active_owner_ids=None
+    )
+    unfiltered_names = {s["function"]["name"] for s in unfiltered}
+    assert sample_op in unfiltered_names
+
+
+def test_owner_filter_matches_both_id_forms() -> None:
+    """The filter accepts the full distribution name or the bare slug.
+
+    Site-packages content roots lack the root ``pyproject`` the package
+    inference prefers, so the catalog can carry either form as
+    ``owner_id``. A filter set built from one form must not silently drop
+    an active pack recorded under the other.
+    """
+    catalog = get_operation_catalog()
+    owned = {
+        op_id: getattr(defn, "owner_id", "") or getattr(defn, "pack_id", "")
+        for op_id, defn in catalog.items()
+    }
+    owned_ids = {op_id for op_id, owner in owned.items() if owner}
+    if not owned_ids:
+        pytest.skip("no pack-owned operations in the catalog")
+    sample_op = min(owned_ids)
+    sample_owner = owned[sample_op]
+
+    # Whatever form the catalog carries, the other form must also match.
+    # tools_authoritative=False isolates the owner filter from mode gates.
+    bare = sample_owner.removeprefix("lisa-pack-")
+    for form in (sample_owner, bare, f"lisa-pack-{bare}"):
+        schemas = build_operation_tool_schemas(
+            "default", tools_authoritative=False, active_owner_ids=frozenset({form})
+        )
+        names = {s["function"]["name"] for s in schemas}
+        assert sample_op in names, f"owner form {form!r} dropped an active pack's operation"
+
+
 # ── In-process operation dispatch in run_turn ─────────────────────────
 
 

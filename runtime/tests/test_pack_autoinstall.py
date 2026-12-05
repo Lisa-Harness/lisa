@@ -202,6 +202,51 @@ def test_auto_install_installs_missing_required_pack(
     assert runtime.session.restart_required is False
 
 
+def test_auto_install_failure_names_every_failed_pack(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Two failed required packs both appear in the startup error.
+
+    The loop used to keep only the last error, so with two broken packs the
+    operator fixed the second and hit the first on the next boot. Fail-closed
+    stands — any failure aborts startup — but the aggregate names every
+    failure.
+    """
+    runtime = _make_runtime(
+        tmp_path,
+        required=["lisa-pack-alpha", "lisa-pack-beta"],
+        auto_install={
+            "lisa-pack-alpha": {
+                "source": "git+https://github.com/Lisa-Harness/lisa-pack-alpha.git@v1"
+            },
+            "lisa-pack-beta": {
+                "source": "git+https://github.com/Lisa-Harness/lisa-pack-beta.git@v1"
+            },
+        },
+    )
+    monkeypatch.setattr(
+        "runtime.pack_autoinstall._installed_pack_names",
+        lambda runtime: set(),
+    )
+
+    def _fake_install_sync(
+        rt: HostRuntime, spec: str, *, request_restart: bool = True, editable: bool = False
+    ) -> tuple[bool, str]:
+        if "alpha" in spec:
+            return False, "alpha: resolver error"
+        return False, "beta: build backend failed"
+
+    monkeypatch.setattr(_packs, "run_pack_install_sync", _fake_install_sync)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        auto_install_required_packs(runtime)
+    message = str(excinfo.value)
+    assert "2 failure(s)" in message
+    assert "lisa-pack-alpha: alpha: resolver error" in message
+    assert "lisa-pack-beta: beta: build backend failed" in message
+
+
 def test_auto_install_activates_packs_venv_created_during_boot(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

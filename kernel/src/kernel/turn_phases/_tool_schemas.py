@@ -299,6 +299,7 @@ async def build_tool_surface(
     *,
     pool: MCPToolPool,
     yield_policy: YieldPolicy,
+    active_pack_owner_ids: frozenset[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Build the complete model-facing tool surface for one mode.
 
@@ -327,6 +328,11 @@ async def build_tool_surface(
         yield_policy: The yield policy resolved for this turn (the fork
             fan-out passes ``YieldPolicy(allowed=False)`` so children follow
             the no-ask invariant).
+        active_pack_owner_ids: The session's active-pack owner set, injected
+            by the host. Filters operation advertisement so an inactive
+            pack's operations — whose backends never compiled — are not
+            advertised and then fail at dispatch. ``None`` keeps the
+            historical behavior (no owner filter).
 
     Returns:
         ``(schemas, prune_stats)`` — the pruned OpenAI tool schemas and the
@@ -381,6 +387,7 @@ async def build_tool_surface(
         build_operation_tool_schemas(
             mode_id,
             tools_authoritative=bool(mode_config and mode_config.tools_authoritative),
+            active_owner_ids=active_pack_owner_ids,
         )
     )
     # In-process (pack-contributed) tools alongside MCP tools and operations.
@@ -408,6 +415,7 @@ async def _rebuild_tool_schemas_for_mode(
     *,
     pool: MCPToolPool,
     yield_policy: YieldPolicy | None = None,
+    active_pack_owner_ids: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Rebuild the tool schema list for a new mode after a mid-turn handoff.
 
@@ -420,11 +428,16 @@ async def _rebuild_tool_schemas_for_mode(
     target mode (via ``_resolve_yield_policy`` — override wins, else the
     mode's authored policy); when None the builder uses the empty default
     (inline asks allowed), matching the foreground default.
+
+    ``active_pack_owner_ids`` is the session's active-pack owner set, passed
+    through to :func:`build_tool_surface` so the rebuilt surface filters
+    inactive-pack operations exactly like Phase-1 assembly.
     """
     del target_mode_id  # The mode config carries the id; kept for call-site clarity.
     schemas, _stats = await build_tool_surface(
         target_mode_config,
         pool=pool,
         yield_policy=yield_policy if yield_policy is not None else YieldPolicy(),
+        active_pack_owner_ids=active_pack_owner_ids,
     )
     return schemas

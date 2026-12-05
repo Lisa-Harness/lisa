@@ -6798,6 +6798,7 @@ async def _execute_mid_turn_handoff(
                 target_mode_config,
                 pool=pool,
                 yield_policy=_resolve_yield_policy(target_mode_config, yield_policy_override),
+                active_pack_owner_ids=hooks.services.active_pack_owner_ids,
             )
             # Recompile capability manifest for new surface and refresh
             # this turn's user-message capability block in one seam (the
@@ -10049,6 +10050,7 @@ async def _assemble_turn_surface_and_messages(
         mode_config,
         pool=pool,
         yield_policy=_yield_policy_for_tools,
+        active_pack_owner_ids=hooks.services.active_pack_owner_ids,
     )
     operation_catalog = get_operation_catalog()
     tool_catalog = get_tool_catalog()
