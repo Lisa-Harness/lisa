@@ -141,7 +141,16 @@ on-demand integrity audit, never part of a per-read path. It reports:
 - `unchained_entries` / `unchained_seals`: history predating the chain,
   reported honestly rather than pretended to be checked;
 - `first_divergence` plus every `divergences` entry (verification continues
-  past the first so one audit reports the full damage).
+  past the first so one audit reports the full damage);
+- `triage` / `triage_counts`: read-only structural grouping of the same
+  divergences — every one classified into exactly one category
+  (`malformed_entry`, `missing_link`, `predecessor_mismatch`,
+  `unreadable_segment`, `seal_hash_mismatch`) with its segment, 1-based
+  line, and turn. Rows are capped at `TRIAGE_LIMIT` (50); counts are
+  always exact. Triage never includes conversation content — only
+  positions, turns, and truncated hashes. Verification is read-only:
+  a broken chain is reported, never repaired, and the store stays
+  byte-for-byte unchanged.
 
 Chain-link identity is the **whole raw line**, `\n`-delimited. Two
 implementation rules follow from that — violations forge links to line

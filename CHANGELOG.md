@@ -6,6 +6,14 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ### Added
 
+- Read-only chain-divergence triage. `ChainVerification` now carries
+  `triage` rows and exact `triage_counts`: every divergence is classified
+  into exactly one category (malformed entry, missing link, predecessor
+  mismatch, unreadable segment, seal-hash mismatch) with its segment,
+  1-based line, and turn, so an operator can group the damage without
+  parsing prose. Rows are capped at 50; counts are always exact. Triage
+  never includes conversation content, and verification stays read-only —
+  a broken chain is reported, never repaired, and the store is unchanged.
 - Soft pre-exhaustion stage checkpoints. When a workflow step has consumed
   the configured share of its per-step iteration or tool-call allowance
   (``STAGE_CHECKPOINT_ITERATION_RATIO`` / ``STAGE_CHECKPOINT_TOOL_CALL_RATIO``,

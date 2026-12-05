@@ -29,7 +29,7 @@ from sdk.thread._readout import (
 )
 from sdk.thread._results import load_result_object, project_tool_messages, result_object_path
 from sdk.thread._taskview import DEFAULT_TASK_VIEW_BYTES, build_task_view
-from sdk.thread._verify import ChainVerification, verify_chain
+from sdk.thread._verify import ChainDivergence, ChainVerification, verify_chain
 from sdk.thread.redaction import (
     DEFAULT_REDACTION_PATTERNS,
     ThreadRedactionPolicy,
@@ -41,6 +41,7 @@ __all__ = [
     "DEFAULT_REDACTION_PATTERNS",
     "DEFAULT_TASK_VIEW_BYTES",
     "MAX_READOUT_BYTES",
+    "ChainDivergence",
     "ChainVerification",
     "PageCache",
     "SegmentRecord",

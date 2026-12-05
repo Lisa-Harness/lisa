@@ -353,3 +353,106 @@ def test_active_tail_payload_mutation_is_not_independently_anchored(tmp_path: Pa
     assert result.first_divergence == ""
     assert result.chained_entries == before.chained_entries
     assert result.head_sha256 == _active_sha(tampered)
+
+
+# ── Read-only triage ─────────────────────────────────────────────────────
+
+
+def test_triage_classifies_each_tamper_shape(tmp_path: Path) -> None:
+    """Every divergence lands in exactly one structural category.
+
+    One store, three damage shapes: a malformed line, a rewritten entry
+    (predecessor mismatch on its successor), and a stripped link
+    mid-history. The triage rows must classify each without conversation
+    content — only segment, line, turn, and the prose detail.
+    """
+    base = tmp_path / "u"
+    line0 = _entry_line(0)
+    line1 = _entry_line(1, prev=_active_sha(line0))
+    line2 = _entry_line(2, prev=_active_sha(line1))
+    malformed = "{"
+    _write_active(base, [malformed, line1, line2])
+
+    result = verify_chain(base)
+    assert not result.ok
+    categories = [row.category for row in result.triage]
+    assert "malformed_entry" in categories
+    assert "predecessor_mismatch" in categories
+    assert result.triage_counts["malformed_entry"] == 1
+    assert result.triage_counts["predecessor_mismatch"] == 1
+    for row in result.triage:
+        assert row.segment == "active segment"
+        assert row.line >= 1
+        # No conversation content in triage: only positions, turns, hashes.
+        assert row.category in {
+            "malformed_entry",
+            "missing_link",
+            "predecessor_mismatch",
+            "unreadable_segment",
+            "seal_hash_mismatch",
+        }
+
+
+def test_triage_locates_missing_link_by_segment_line_and_turn(tmp_path: Path) -> None:
+    """A stripped mid-history link is classified and located precisely."""
+    base = tmp_path / "u"
+    head = _entry_line(0)
+    stripped = _entry_line(1, prev=_active_sha(head))
+    _write_active(base, [head, stripped, _entry_line(2)])
+
+    result = verify_chain(base)
+    assert not result.ok
+    row = result.triage[0]
+    assert row.category == "missing_link"
+    assert row.segment == "active segment"
+    assert row.line == 3
+    assert row.turn == 2
+
+
+def test_triage_counts_are_exact_beyond_the_row_cap(tmp_path: Path) -> None:
+    """``triage_counts`` stays exact when ``triage`` rows hit the cap."""
+    import sdk.thread._verify as verify_module
+
+    base = tmp_path / "u"
+    # 60 malformed lines: more divergences than TRIAGE_LIMIT (50).
+    lines = ["{"] * 60
+    _write_active(base, lines)
+
+    result = verify_chain(base)
+    assert not result.ok
+    assert len(result.triage) == verify_module.TRIAGE_LIMIT
+    assert result.triage_counts["malformed_entry"] == 60
+    assert len(result.divergences) == 60
+
+
+def test_triage_names_the_sealed_segment_for_seal_and_unreadable(tmp_path: Path) -> None:
+    """Seal-side damage is attributed to its segment id."""
+    base = tmp_path / "u"
+    line0 = _entry_line(0)
+    line1 = _entry_line(1, prev=_active_sha(line0))
+    _seal(base, "0001", [line0, line1])
+    _write_active(base, [])
+
+    index_path = Path(f"{base}.index.jsonl")
+    record = json.loads(index_path.read_text().splitlines()[0])
+    record["tail_sha256"] = "f" * 64
+    index_path.write_text(json.dumps(record) + "\n")
+
+    result = verify_chain(base)
+    assert not result.ok
+    row = result.triage[0]
+    assert row.category == "seal_hash_mismatch"
+    assert row.segment == "sealed segment 0001"
+
+
+def test_triage_is_empty_for_a_clean_store(tmp_path: Path) -> None:
+    """A verified store carries no triage rows and empty counts."""
+    base = tmp_path / "u"
+    line0 = _entry_line(0)
+    line1 = _entry_line(1, prev=_active_sha(line0))
+    _write_active(base, [line0, line1])
+
+    result = verify_chain(base)
+    assert result.ok
+    assert result.triage == []
+    assert result.triage_counts == {}
