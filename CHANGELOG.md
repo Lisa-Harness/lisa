@@ -59,6 +59,16 @@ All notable changes to the Lisa Harness will be documented in this file.
   read never creates it — and when the key is absent, thread-scoped cost
   is reported as unknown rather than zero or another thread's spend.
 
+- Changed-line coverage floor met for the release delta: the operation
+  owner filter now has a test for blank owner ids in the active set, the
+  pseudonym secret's create race and creation-failure paths are exercised
+  (the loser adopts the winner's key; a hostile ``OSError`` degrades to
+  unattributed rows), a corrupted inherited ``GIT_CONFIG_COUNT`` restarts
+  the credential-helper append, the per-step checkpoint issuance is
+  proven to persist onto turn state inside ``run_turn``, and token-usage
+  filtering covers unscoped reads and unattributable rows. No source
+  behaviour changed.
+
 ## [0.6.1] - 2026-11-22
 
 ### Changed

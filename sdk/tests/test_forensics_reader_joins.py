@@ -23,7 +23,7 @@ from kernel.decision_telemetry import DecisionTelemetryHandler
 from kernel.models import ToolExecutionTelemetry
 from kernel.token_usage import TokenUsageTelemetryHandler, build_token_usage_event
 from sdk.forensics import ForensicReader, render_bundle
-from sdk.forensics._logrec import check_schema_version
+from sdk.forensics._logrec import check_schema_version, filter_token_usage_owned
 from sdk.forensics._schema import SCHEMA_VERSION_CURRENT
 
 
@@ -139,6 +139,107 @@ def test_thread_scoped_cost_joins_by_pseudonym_not_raw_slug(tmp_path: Path) -> N
     out = render_bundle(bundle)
     assert "other-model" not in out
     assert "900" not in out
+
+
+def test_other_user_and_ownerless_token_rows_are_excluded_and_counted(tmp_path: Path) -> None:
+    """A thread-scoped read excludes another user's rows and ownerless rows.
+
+    The ledgers are shared per data root, so another user of the same root
+    must not join onto this user's turns. A row with no ``user_slug`` cannot
+    be attributed to anyone and is counted, not silently dropped.
+    """
+    _seed_thread(tmp_path / "data" / "threads", [_entry(0)], stem="adam--conv-a")
+    mine = build_token_usage_event(
+        provider="p",
+        model_id="my-model",
+        prompt_tokens=100,
+        total_tokens=100,
+        turn_index=0,
+        call_id="call-mine",
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+    )
+    from_another_user = build_token_usage_event(
+        provider="p",
+        model_id="other-model",
+        prompt_tokens=900,
+        total_tokens=900,
+        turn_index=7,
+        user_slug="jane",
+        thread_store_slug="jane--conv-x",
+    )
+    ledger = tmp_path / "logs" / "token-usage.jsonl"
+    _spend_token_rows(ledger, [mine, from_another_user], data_dir=tmp_path)
+
+    # An ownerless row the pre-attribution writer produced: the handler that
+    # wrote it had no ``data_dir`` and the caller passed no ``user_slug``.
+    # The kernel writer redacts unattributed fields per allowlist, so the
+    # ownerless line is appended directly, the way a legacy row persists.
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps(
+                {
+                    "topic": "lisa.token_usage",
+                    "event_type": "token_used",
+                    "provider": "p",
+                    "model_id": "legacy-model",
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "total_tokens": 15,
+                    "turn_index": 0,
+                    "emitted_at": "2026-11-01T00:00:00+00:00",
+                }
+            )
+            + "\n"
+        )
+
+    reader = ForensicReader(
+        tmp_path,
+        thread_dir=tmp_path / "data" / "threads",
+        user_slug="adam",
+        thread_store_slug="adam--conv-a",
+        resolve_redaction_from_env=False,
+    )
+    bundle = reader.bundle(turns="last")
+    turn = bundle.turns[0]
+    assert turn.total_tokens == 100
+    assert [c.model for c in turn.call_costs] == ["my-model"]
+    notes = "\n".join(bundle.notes)
+    assert "1 token-usage.jsonl records predate per-user attribution" in notes
+
+
+def test_unscoped_and_slugless_token_rows_pass_through(tmp_path: Path) -> None:
+    """Unscoped reads keep every row; unattributable rows are counted.
+
+    An unscoped whole-root read keeps the shared ledger intact, including
+    rows the pre-attribution writer produced without an owner. When a
+    thread *is* requested, a row carrying no pseudonym cannot join that
+    thread and is counted so the bundle can say evidence is missing.
+    """
+    unscoped = filter_token_usage_owned(
+        [{"user_slug": "a", "thread_pseudonym_id": "v1:aa"}, {"prompt_tokens": 1}],
+        user_slug=None,
+        thread_pseudonym_id=None,
+    )
+    assert unscoped.records == [
+        {"user_slug": "a", "thread_pseudonym_id": "v1:aa"},
+        {"prompt_tokens": 1},
+    ]
+    assert unscoped.unowned == 0 and unscoped.unstemmed == 0
+
+    ownerless = filter_token_usage_owned(
+        [{"prompt_tokens": 3}],
+        user_slug="adam",
+        thread_pseudonym_id=None,
+    )
+    assert ownerless.records == [] and ownerless.unowned == 1
+
+    unstemmed = filter_token_usage_owned(
+        [{"user_slug": "adam", "prompt_tokens": 2}],
+        user_slug="adam",
+        thread_pseudonym_id="v1:aa",
+    )
+    assert unstemmed.records == [] and unstemmed.unstemmed == 1
 
 
 def test_thread_scoped_cost_fails_closed_without_a_pseudonym_key(tmp_path: Path) -> None:

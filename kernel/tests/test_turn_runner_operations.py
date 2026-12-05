@@ -169,6 +169,33 @@ def test_owner_filter_matches_both_id_forms() -> None:
         assert sample_op in names, f"owner form {form!r} dropped an active pack's operation"
 
 
+def test_owner_filter_skips_blank_owner_entries() -> None:
+    """Blank owner ids in the active set cannot stall the match loop.
+
+    The runtime's activation check strips empty ids, but the set is a plain
+    ``frozenset`` contract: any caller may hand a set containing ``""``.
+    The matcher must skip it and keep matching real ids.
+    """
+    catalog = get_operation_catalog()
+    owned = {
+        op_id: getattr(defn, "owner_id", "") or getattr(defn, "pack_id", "")
+        for op_id, defn in catalog.items()
+    }
+    owned_ids = {op_id for op_id, owner in owned.items() if owner}
+    if not owned_ids:
+        pytest.skip("no pack-owned operations in the catalog")
+    sample_op = min(owned_ids)
+    sample_owner = owned[sample_op]
+
+    schemas = build_operation_tool_schemas(
+        "default",
+        tools_authoritative=False,
+        active_owner_ids=frozenset({"", sample_owner}),
+    )
+    names = {s["function"]["name"] for s in schemas}
+    assert sample_op in names
+
+
 # ── In-process operation dispatch in run_turn ─────────────────────────
 
 

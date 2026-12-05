@@ -169,6 +169,34 @@ def test_git_subprocess_env_leaves_environment_unchanged_without_gh(
     assert "GITHUB_TOKEN" not in env
 
 
+def test_git_subprocess_env_recovers_from_countless_config_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-numeric inherited ``GIT_CONFIG_COUNT`` restarts the append.
+
+    The operator's shell may carry a corrupted count variable; parse
+    failure must fall back to zero (append from a clean index), not crash
+    the pack install with a ValueError.
+    """
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "not-a-number")
+    monkeypatch.delenv("GIT_CONFIG_KEY_0", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_VALUE_0", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(
+        _packs.shutil,
+        "which",
+        lambda name: "/usr/bin/gh" if name == "gh" else None,
+    )
+
+    env = _packs._git_subprocess_env()
+
+    # The corrupted count degraded to 0, so the helper lands at index 0 and
+    # the count reports exactly one configured entry.
+    assert env["GIT_CONFIG_COUNT"] == "1"
+    assert env["GIT_CONFIG_KEY_0"] == "credential.https://github.com.helper"
+    assert env["GIT_CONFIG_VALUE_0"] == "!gh auth git-credential"
+
+
 @pytest.mark.asyncio
 async def test_run_pack_install_rejected_by_policy_does_not_mutate_state(
     monkeypatch: pytest.MonkeyPatch,
