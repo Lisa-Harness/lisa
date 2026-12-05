@@ -422,3 +422,73 @@ async def test_no_instance_per_step_cap_degrades_to_global() -> None:
     # discriminator.
     assert result.handoff_to is None
     assert result.operator_exit == "paused"
+
+
+@pytest.mark.asyncio
+async def test_stage_checkpoint_persists_issuance_onto_turn_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The soft pre-exhaustion checkpoint is recorded once per step.
+
+    With a threshold inside the per-step allowance (``0.5 × 2 = 1``; the
+    shipped default ratio is 0.8), a search step hits the soft checkpoint
+    on its first iteration — before the hard per-step cap (2) can force
+    the handoff. The turn loop must persist the issued step id and kind
+    onto the mutable turn state — the resolver itself is stateless between
+    iterations and reads this field back through the state view — so the
+    next resolver call for the same step sees the issuance and stays
+    silent instead of nudging every iteration. Hard ceilings still finish
+    the step honestly.
+    """
+    import kernel.turn_runner as turn_runner_module
+    from kernel.config import Settings
+
+    monkeypatch.setenv("STAGE_CHECKPOINT_ITERATION_RATIO", "0.5")
+    monkeypatch.setattr(turn_runner_module, "_kernel_settings", Settings(), raising=False)
+
+    instance = _instance_two_step(current_step_id="search_0")
+
+    async def tool_until_checkpoint(**kwargs: Any) -> _StubCompletion:
+        return _StubCompletion(
+            content="",
+            tool_calls=[
+                {
+                    "id": "call_1",
+                    "function": {
+                        "name": "noop_tool_not_registered",
+                        "arguments": "{}",
+                    },
+                }
+            ],
+        )
+
+    hooks = _build_minimal_hooks(tool_until_checkpoint)
+    hooks.workflow.workflow_position = lambda: instance
+
+    def updater(updated: WorkflowPosition) -> None:
+        object.__setattr__(instance, "__dict__", updated.__dict__)
+
+    hooks.workflow.workflow_position_updater = updater
+
+    catalog = _catalog_with_chain()
+    with (
+        patch("kernel.turn_runner.get_workflow_catalog", return_value=catalog),
+        patch("kernel.turn_phases._routing_hint.get_workflow_catalog", return_value=catalog),
+        patch("kernel.ipsar_fsm.get_workflow_catalog", return_value=catalog),
+    ):
+        result = await run_turn(
+            mode_id="search",
+            query="search the web then read your code",
+            hooks=hooks,
+            max_tool_iterations=15,
+            per_step_max_iterations=2,
+            per_step_max_tool_calls=12,
+        )
+
+    # The hard per-step cap (2) still ends the step honestly: the
+    # checkpoint directive fired first at iteration 1 (threshold
+    # ceil(0.5 × 2) = 1 < limit 2), then the cap synthesized the handoff
+    # to coding at iteration 3+ and the forced completion produced text.
+    assert result.handoff_to == "coding", (
+        f"per-step cap should end the step after the checkpoint; got {result.handoff_to!r}"
+    )

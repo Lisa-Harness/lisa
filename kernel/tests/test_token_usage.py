@@ -540,6 +540,78 @@ def test_read_pseudonym_secret_never_creates_the_key(tmp_path: Path) -> None:
     assert read_pseudonym_secret(tmp_path) == secret
 
 
+def test_pseudonym_secret_create_race_reuses_the_winner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lost create race re-reads the key the other process just wrote.
+
+    Two processes sharing a data root must converge on one secret or their
+    pseudonym spaces diverge and nothing joins. ``os.open`` with
+    ``O_EXCL`` loses with ``FileExistsError``; the loser must adopt the
+    key the winner wrote instead of fabricating its own.
+    """
+    import os
+
+    from kernel.token_usage import PSEUDONYM_SECRET_FILENAME
+
+    from kernel import token_usage
+
+    winner_secret = b"\x11" * 32
+    winner_key = tmp_path / PSEUDONYM_SECRET_FILENAME
+    winner_key.write_bytes(winner_secret)
+
+    monkeypatch.setattr(token_usage.os, "urandom", lambda size: b"\x22" * size)
+    real_open = os.open
+
+    def losing_open(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_EXCL and flags & os.O_CREAT:
+            raise FileExistsError(17, "File exists")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(token_usage.os, "open", losing_open)
+    # The winner's key file already exists on disk; the resolver's initial
+    # read should find it and short-circuit. Force the create path by
+    # suppressing the read (as if the key were not yet visible), then prove
+    # the loser adopts the winner's key through the exact re-read.
+    original_read = token_usage._read_pseudonym_secret
+    first_read = True
+
+    def read_until_create(data_dir: Path) -> bytes | None:
+        nonlocal first_read
+        if first_read:
+            first_read = False
+            return None
+        return original_read(data_dir)
+
+    monkeypatch.setattr(token_usage, "_read_pseudonym_secret", read_until_create)
+    resolved = token_usage._resolve_pseudonym_secret(tmp_path)
+    assert resolved == winner_secret == b"\x11" * 32
+
+
+def test_pseudonym_secret_creation_failure_returns_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unresolvable create failure yields ``None``, not an exception.
+
+    The handler turns a missing secret into unattributed rows rather than
+    failing the turn loop, so a hostile ``OSError`` must flow to the same
+    ``None`` outcome.
+    """
+    import os
+
+    from kernel import token_usage
+
+    real_open = os.open
+
+    def failing_open(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_EXCL and flags & os.O_CREAT:
+            raise OSError(13, "Permission denied")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(token_usage.os, "open", failing_open)
+    assert token_usage._resolve_pseudonym_secret(tmp_path) is None
+
+
 # ── Proxy response telemetry ───────────────────────────────────────────
 
 
