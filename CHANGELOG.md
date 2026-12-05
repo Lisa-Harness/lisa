@@ -4,6 +4,8 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
 ### Added
 
 - Read-only chain-divergence triage. `ChainVerification` now carries
