@@ -481,10 +481,45 @@ def _is_operation_bound_to_mode(
     return False
 
 
+def _owner_is_active(definition: OperationDefinition, active_owner_ids: frozenset[str]) -> bool:
+    """Return whether an operation's owner pack is in the active set.
+
+    Matches both id forms the catalog carries: the full distribution name
+    (``lisa-pack-memory``) and the bare directory slug (``memory``) —
+    site-packages content roots lack the root ``pyproject`` the package
+    inference prefers, so either form can appear as ``owner_id``. An
+    operation with no owner id (kernel-owned) is always active: the filter
+    exists for pack-owned operations whose backends never compiled.
+    """
+    owner = str(getattr(definition, "owner_id", "") or getattr(definition, "pack_id", "") or "")
+    if not owner:
+        return True
+    # lazy: breaks cycle with kernel.extension_names (catalog scan order)
+    from kernel.extension_names import normalize_pack_name
+
+    normalized = normalize_pack_name(owner)
+    bare = normalized.removeprefix("lisa-pack-")
+    # Normalize the filter set symmetrically: the host may hand either id
+    # form (full distribution name or bare slug), and the catalog may carry
+    # either form as owner_id. Both sides must reduce to the same canonical
+    # pair or an active pack is silently dropped over an id-form mismatch.
+    for candidate in active_owner_ids:
+        if not candidate:
+            continue
+        candidate_normalized = normalize_pack_name(candidate)
+        if candidate_normalized in (normalized, bare):
+            return True
+        candidate_bare = candidate_normalized.removeprefix("lisa-pack-")
+        if candidate_bare in (normalized, bare):
+            return True
+    return False
+
+
 def build_operation_tool_schemas(
     mode_id: str,
     *,
     tools_authoritative: bool = True,
+    active_owner_ids: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build OpenAI tool schemas for every operation allowed in the given mode.
 
@@ -513,10 +548,29 @@ def build_operation_tool_schemas(
     model, which then degraded to hand-building work with whatever tools
     it COULD see. Advertisement and the completion contract must not
     diverge on schema-less operations.
+
+    ``active_owner_ids`` is the session's active-pack owner filter, injected
+    by the host. The catalog is process-global — populated by the
+    content/catalog child's entry-point scan over every *installed* pack —
+    while activation is per-session, so operations of a pack the session did
+    not activate still appear here and then fail at dispatch with a
+    "not registered" backend error (2026-11-02 WiDWebsite profile: memory
+    operations live, ``lisa-memory`` never compiled, writes lost). When
+    given, an operation whose owner is not in the set is not advertised.
+    ``None`` (the default) keeps the historical behavior: every catalog
+    operation passes the mode gates. Owner ids are matched in both forms
+    the catalog carries — the full distribution name and the bare slug —
+    via the same normalization the runtime's activation check uses, so
+    the filter never silently drops an active pack over an id-form
+    mismatch. The set is consumed per call and never stored: this function
+    must not mutate shared catalog state, which would leak one session's
+    activation set into another.
     """
     catalog = get_operation_catalog()
     schemas: list[dict[str, Any]] = []
     for operation_id, definition in catalog.items():
+        if active_owner_ids is not None and not _owner_is_active(definition, active_owner_ids):
+            continue
         if tools_authoritative:
             if not _is_operation_bound_to_mode(
                 operation_id=operation_id,

@@ -1479,6 +1479,7 @@ def _assemble_turn_hooks(
             data_dir=str(runtime.paths.data_dir),
             thread_dir=str(runtime.paths.thread_dir),
             sandbox_runner=getattr(wired, "sandbox_runner", None),
+            active_pack_owner_ids=(runtime.resources.active_pack_owner_ids or None),
         ),
         identity=turn_identity,
         recall=RecallHooks(

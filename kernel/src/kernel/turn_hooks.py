@@ -312,6 +312,18 @@ class HostServiceHandles:
     #: containment fails closed.
     sandbox_runner: Any = None
 
+    #: Normalized owner ids of the packs this session activated, in both id
+    #: forms the catalog carries (full distribution name and bare slug). The
+    #: capability projection filters operation advertisement on this set: the
+    #: operation catalog is process-global — populated by the content child's
+    #: entry-point scan over every *installed* pack — while activation is
+    #: per-session, so an inactive pack's operations would otherwise be
+    #: advertised and then fail at dispatch with a "not registered" backend
+    #: error. ``None`` means no filter (historical behavior, bare/test hosts).
+    #: Consumed per call, never stored on shared catalog state — mutating the
+    #: catalog would leak one session's activation set into another.
+    active_pack_owner_ids: frozenset[str] | None = None
+
 
 # ── TurnIdentity ────────────────────────────────────────────────────────
 #: The goal a (sub-)turn declares. Named rather than inlined so the
