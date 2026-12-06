@@ -117,6 +117,30 @@
         "null"
       ]
     },
+    "stage_checkpoint_kind": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stage Checkpoint Kind"
+    },
+    "stage_checkpoint_step": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stage Checkpoint Step"
+    },
     "thread_store_slug": {
       "type": [
         "string",

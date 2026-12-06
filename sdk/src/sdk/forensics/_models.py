@@ -59,6 +59,11 @@ class DecisionRecord(_Record):
     call_id: str = ""
     attempt: str | None = None
     request_ref: str = ""
+    #: Soft pre-exhaustion checkpoint issuance (C2). Empty means this
+    #: decision did not carry a checkpoint; the pair is absent on rows
+    #: written before the field landed.
+    stage_checkpoint_kind: str = ""
+    stage_checkpoint_step: str = ""
 
     @property
     def is_blocking(self) -> bool:

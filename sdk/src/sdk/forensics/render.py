@@ -130,9 +130,16 @@ def _decision_line(decision: DecisionRecord) -> str:
     """Render one decision row."""
     reason = _clip(decision.action_reason, _MAX_REASON_CHARS)
     detail = f" — {reason}" if reason else ""
+    checkpoint = ""
+    if decision.stage_checkpoint_kind:
+        checkpoint = (
+            f" [checkpoint {decision.stage_checkpoint_kind}"
+            f" step={decision.stage_checkpoint_step or 'unknown'}]"
+        )
     return (
         f"  - iter {decision.iteration}: {decision.action_type or 'unknown'}"
-        f"{detail} (writes={decision.write_receipts}, reads={decision.read_receipts})"
+        f"{detail}{checkpoint} "
+        f"(writes={decision.write_receipts}, reads={decision.read_receipts})"
     )
 
 

@@ -3127,6 +3127,13 @@ async def _resolve_iteration_lifecycle(
                     # attributable to a single call (a workflow-position yield,
                     # or a legacy path with no call in flight).
                     "call_id": state.current_call_id or None,
+                    # Soft pre-exhaustion checkpoint issuance (C2): the
+                    # resolver records the directive on the mutable state
+                    # above, so persist the same kind/step pair here. A
+                    # checkpoint is measurable only if the decision row that
+                    # carried it can be found in the forensic ledger.
+                    "stage_checkpoint_kind": state.stage_checkpoint_kind or None,
+                    "stage_checkpoint_step": state.stage_checkpoint_step or None,
                 },
             )
         except Exception as _bus_exc:  # pylint: disable=broad-except

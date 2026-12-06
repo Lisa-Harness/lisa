@@ -395,6 +395,34 @@ def test_dispatch_row_names_the_tool_call_join(tmp_path: Path) -> None:
     assert "-> tool_call toolu_abc" in out
 
 
+def test_checkpoint_decision_joins_and_renders(tmp_path: Path) -> None:
+    """A checkpoint-carrying decision row is measurable from forensic output."""
+    _seed_thread(tmp_path / "data" / "threads", [_entry(0)])
+    handler = DecisionTelemetryHandler(tmp_path / "logs" / "decisions.jsonl")
+    asyncio.run(
+        handler.publish_turn_decision(
+            {
+                "mode_id": "coding_execute",
+                "turn_index": 0,
+                "user_slug": "adam",
+                "thread_store_slug": "adam",
+                "iteration": 4,
+                "turns_in_stage": 1,
+                "action_type": "ContinueAction",
+                "action_reason": "stage checkpoint",
+                "stage_checkpoint_kind": "iteration",
+                "stage_checkpoint_step": "implement",
+            }
+        )
+    )
+    bundle = _reader(tmp_path).bundle(turns="last")
+    decision = bundle.turns[0].decisions[0]
+    assert decision.stage_checkpoint_kind == "iteration"
+    assert decision.stage_checkpoint_step == "implement"
+    out = render_bundle(bundle)
+    assert "checkpoint iteration step=implement" in out
+
+
 def test_delegate_child_joins_under_parent(tmp_path: Path) -> None:
     """A child entry's lineage keys build the tree under its parent turn."""
     _seed_thread(
