@@ -161,6 +161,8 @@ def decision_from_record(record: dict[str, Any]) -> DecisionRecord:
         call_id=str(record.get("call_id") or ""),
         attempt=_str_or_none_for_attempt(record.get("attempt")),
         request_ref=str(record.get("request_ref") or ""),
+        stage_checkpoint_kind=str(record.get("stage_checkpoint_kind") or ""),
+        stage_checkpoint_step=str(record.get("stage_checkpoint_step") or ""),
     )
 
 

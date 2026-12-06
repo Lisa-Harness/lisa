@@ -132,6 +132,12 @@ class TurnDecisionPayload(_Payload):
     #: decision was not attributable to a single call (legacy or non-call
     #: decisions such as a workflow-position yield).
     call_id: str | None = None
+    #: Soft pre-exhaustion checkpoint issuance (C2). ``kind`` names which
+    #: allowance crossed its configured share (``iteration`` or
+    #: ``tool_calls``); ``step`` names the workflow step the directive fired
+    #: for. ``None`` means this decision did not carry a checkpoint.
+    stage_checkpoint_kind: str | None = None
+    stage_checkpoint_step: str | None = None
 
 
 class ToolTelemetryPayload(_Payload):
@@ -238,7 +244,7 @@ class TopicSpec:
 #: and its revision stays at 2; v2 rows (and the sibling topics' older rows)
 #: stay legal to read — the key is simply absent there.
 TOPIC_SPECS: dict[str, TopicSpec] = {
-    "turn.decision": TopicSpec(model=TurnDecisionPayload, schema_version=2),
+    "turn.decision": TopicSpec(model=TurnDecisionPayload, schema_version=3),
     "tool.telemetry": TopicSpec(model=ToolTelemetryPayload, schema_version=2),
     "model.request": TopicSpec(model=ModelRequestPayload, schema_version=3),
     "routing.decision": TopicSpec(model=RoutingDecisionPayload, schema_version=2),

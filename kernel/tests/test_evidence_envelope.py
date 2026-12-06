@@ -60,6 +60,8 @@ _PUBLISHED_PAYLOADS: dict[str, dict[str, object]] = {
         "total_tool_calls": 4,
         "write_receipts": 1,
         "read_receipts": 2,
+        "stage_checkpoint_kind": "iteration",
+        "stage_checkpoint_step": "implement",
     },
     TOOL_TELEMETRY_TOPIC: ToolExecutionTelemetry(
         target_id="fetch_page",
@@ -201,7 +203,7 @@ def test_stamp_envelope_fills_unknowns_without_overwriting() -> None:
     )
     assert stamped["turn_id"] == "t-1"
     assert stamped["run_ref"] == "r" + "a" * 64
-    assert stamped["schema_version"] == 2
+    assert stamped["schema_version"] == 3
     assert stamped["emitted_at"]
     # Lineage the publisher omitted is filled as explicit unknown, so every
     # persisted row carries the keys the schema requires.
@@ -229,7 +231,7 @@ async def test_handler_drops_unknown_keys_at_write(tmp_path) -> None:
     assert record["mode_id"] == "coding_design"
     assert "prompt_text" not in record
     assert "tool_arguments" not in record
-    assert record["schema_version"] == 2
+    assert record["schema_version"] == 3
     assert record["topic"] == TURN_DECISION_TOPIC
     assert record["turn_id"] is None
 

@@ -89,7 +89,7 @@ points.
 ```text
 ### Sources                    Which evidence actually existed for this read
 ### Turn N · mode              Identity, routing, blocked state, receipts
-  - decisions (N iteration(s)) Why the loop did what it did
+  - decisions (N iteration(s)) Why the loop did what it did, including any stage checkpoint that fired
   - dispatches (N, M failed)   What executed, how long, what failed
   - cost                       Tokens and spend for the turn
   - approvals (N request(s))  Who authorized each effect, and how

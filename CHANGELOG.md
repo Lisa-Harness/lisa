@@ -32,6 +32,15 @@ All notable changes to the Lisa Harness will be documented in this file.
   more iterations hallucinating unoffered tool calls from history before
   ending mid-investigation.
 
+### Added
+
+- Stage-checkpoint issuance is now measurable from forensic output. A
+  `turn.decision` row that carries a soft pre-exhaustion checkpoint also
+  persists `stage_checkpoint_kind` and `stage_checkpoint_step`, the evidence
+  allowlist and JSON schema declare both fields (schema version 3), and the
+  forensic reader projects and renders them. Rows written before the
+  fields landed keep rendering unchanged.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added

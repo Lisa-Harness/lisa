@@ -92,15 +92,50 @@ def test_turn_from_entry_previews_long_text() -> None:
 
 def test_decision_and_dispatch_projection_preserve_turn_index() -> None:
     """Attribution survives projection; nothing re-derives the index."""
-    decision = decision_from_record({"turn_index": 12, "action_type": "FinishAction"})
+    decision = decision_from_record(
+        {
+            "turn_index": 12,
+            "action_type": "FinishAction",
+            "stage_checkpoint_kind": "tool_calls",
+            "stage_checkpoint_step": "review",
+        }
+    )
     dispatch = dispatch_from_record({"turn_index": 12, "target_id": "read_file", "status": "error"})
     cost = cost_from_record({"turn_index": 12, "total_tokens": 10, "cached_tokens": 4})
 
     assert decision.turn_index == 12
+    assert decision.stage_checkpoint_kind == "tool_calls"
+    assert decision.stage_checkpoint_step == "review"
     assert dispatch.turn_index == 12
     assert dispatch.failed is True
     assert cost.turn_index == 12
     assert cost.billed_tokens == 6
+
+
+def test_checkpoint_decision_renders_with_kind_and_step() -> None:
+    """A checkpoint-carrying decision names what fired and where."""
+    bundle = _bundle(
+        decisions=[
+            {
+                "turn_index": 1,
+                "iteration": 4,
+                "action_type": "ContinueAction",
+                "stage_checkpoint_kind": "iteration",
+                "stage_checkpoint_step": "implement",
+            }
+        ],
+    )
+    rendered = render_bundle(bundle)
+    assert "checkpoint iteration step=implement" in rendered
+
+
+def test_legacy_checkpoint_fields_render_without_a_marker() -> None:
+    """Rows written before the fields landed render unchanged."""
+    bundle = _bundle(
+        decisions=[{"turn_index": 1, "iteration": 2, "action_type": "ContinueAction"}],
+    )
+    rendered = render_bundle(bundle)
+    assert "checkpoint" not in rendered
 
 
 @pytest.mark.parametrize("value", [None, "x", -1, True, {}])

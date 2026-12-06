@@ -125,7 +125,7 @@ distinguishable in `turn_input.calls`.
 | --- | --- |
 | Thread entry `turn_input.calls[]` | `call_id`, `attempt` (alongside `iteration`, `ref`) |
 | Token usage row | `call_id`, `iteration`, `request_ref` |
-| `turn.decision` row | `call_id` of the call whose output the decision resolved |
+| `turn.decision` row | `call_id` of the call whose output the decision resolved; `stage_checkpoint_kind` / `stage_checkpoint_step` when the decision carried a soft pre-exhaustion checkpoint |
 | `tool.telemetry` row | `dispatch_id`, `tool_call_id`, `call_id` of the requesting model call, `iteration` |
 | `model.request` row (off-turn) | `call_id`, `dispatch_id` of the operation that made the call |
 | Approval ledger row | `tool_call_id`, `dispatch_id` |
@@ -133,6 +133,11 @@ distinguishable in `turn_input.calls`.
 `dispatch_id` is minted per tool or operation dispatch, including rejected
 dispatches, so a rejection row and its transcript tool result address each
 other.
+
+Checkpoint issuance is part of the decision payload, not a separate topic:
+the kind and workflow-step id travel on the same row as the action that
+carried them, so a forensic read can count checkpoints without a second
+join. Rows written before schema version 3 simply omit the pair.
 
 ## 3. Run provenance
 
