@@ -407,6 +407,113 @@ _STALLED_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# Narrated tool calls: a reasoning model that writes its tool call into
+# ``reasoning_content`` in the provider's angle-tag markup instead of
+# emitting it on the tool_calls channel (the 2026-12-06 turns 1435-1438
+# regression: glm-5.3:cloud / kimi-k3.1-pro:cloud ended four turns with
+# ``finish_reason='stop'``, empty content, empty tool_calls, and a complete
+# tool-call argument sequence in the reasoning text — nothing dispatched,
+# the turn ended on the reasoning-tail caveat). The markup is an ASCII
+# opening tag, the tool name, then an argument-key tag. The tag texts are
+# assembled from concatenated string literals so this source line cannot
+# itself carry a live marker. The detector is deliberately gated on a
+# name matching one of the tools offered this turn, so prose that merely
+# mentions tools cannot trip it.
+_NARRATED_TOOL_OPEN_TAG = "<" + "tool_" + "call" + ">"
+_NARRATED_TOOL_ARG_TAG = "<" + "arg_" + "key" + ">"
+_NARRATED_TOOL_CALL_RE = re.compile(
+    re.escape(_NARRATED_TOOL_OPEN_TAG) + r"([a-zA-Z0-9_.-]+)" + re.escape(_NARRATED_TOOL_ARG_TAG)
+)
+
+
+def _narrated_tool_call_name(
+    completion: Any,
+    offered_tool_names: frozenset[str],
+) -> str:
+    """Return the offered tool a completion narrates in its reasoning, or "".
+
+    The narrated-call shape (the 2026-12-06 turns 1435-1438 regression): the
+    model produced no visible content and no tool calls, but its
+    ``reasoning_content`` carries the provider's tool-call markup naming one
+    of the tools offered this turn — the call exists, it just never reached
+    the tool_calls channel. Returns the tool name when the completion
+    matches that shape, ``""`` otherwise.
+    """
+    if not offered_tool_names:
+        return ""
+    content = getattr(completion, "content", "")
+    if isinstance(content, str) and content.strip():
+        return ""
+    if getattr(completion, "tool_calls", None):
+        return ""
+    reasoning = getattr(completion, "reasoning_content", None) or getattr(
+        completion, "reasoning", None
+    )
+    if not isinstance(reasoning, str) or not reasoning.strip():
+        return ""
+    for match in _NARRATED_TOOL_CALL_RE.finditer(reasoning):
+        if match.group(1) in offered_tool_names:
+            return match.group(1)
+    return ""
+
+
+def _offered_tool_names(tool_schemas: list[dict[str, Any]] | None) -> frozenset[str]:
+    """Return the bare tool names from the turn's offered schema list."""
+    names: list[str] = []
+    for schema in tool_schemas or []:
+        function = schema.get("function") if isinstance(schema, dict) else None
+        name = str((function or {}).get("name") or "") if isinstance(function, dict) else ""
+        if name:
+            names.append(name)
+    return frozenset(names)
+
+
+def _narrated_tool_call_rescue_guidance(
+    *,
+    state: _TurnState,
+    completion: Any,
+    pending_yield: Any,
+    mode_id: str,
+    log: logging.Logger,
+) -> str:
+    """Return the one-shot re-issue directive for a narrated tool call, or "".
+
+    The narrated-call shape (the 2026-12-06 turns 1435-1438 regression): a
+    completion with no visible content and no tool calls whose reasoning
+    carries the provider's tool-call markup naming an offered tool. The call
+    was intended but never dispatched, so ending the turn on the reasoning
+    caveat strands the work. This helper detects the shape, marks the turn's
+    one-shot rescue flag, and returns the corrective directive the next
+    iteration's briefing carries; ``""`` when the shape does not apply (a
+    pending yield owns the iteration, the rescue already fired, or the
+    reasoning narrates no offered tool).
+    """
+    if pending_yield is not None or state.narrated_tool_call_rescue_fired:
+        return ""
+    _narrated = _narrated_tool_call_name(completion, _offered_tool_names(state.tool_schemas))
+    if not _narrated:
+        return ""
+    state.narrated_tool_call_rescue_fired = True
+    log.warning(
+        "model narrated a tool call inside its reasoning instead "
+        "of emitting it (mode=%s, iteration=%d, tool=%s, "
+        "finish_reason=%s); continuing one iteration with a "
+        "re-issue directive",
+        mode_id,
+        state.iteration,
+        _narrated,
+        getattr(completion, "finish_reason", "unknown"),
+    )
+    return (
+        "Your previous completion described a tool call "
+        f"(`{_narrated}`) inside your reasoning instead of "
+        "emitting it on the tool_calls channel, so it was never "
+        "executed. Do not narrate tool calls. Re-issue the call "
+        f"to `{_narrated}` now as a real tool call with the same "
+        "arguments, or answer with your final findings."
+    )
+
+
 # ── Reasoning-aware completion budget ─────────────────────────────────────
 # Some providers (Ollama) bill a reasoning model's chain-of-thought against
 # the per-call ``max_tokens`` budget, so a small budget starves the visible
@@ -9401,7 +9508,7 @@ def _bounded_aborted_completion_content(
     )
 
 
-async def _process_empty_completion(
+async def _process_empty_completion(  # noqa: C901, PLR0911  # linear guard chain: one ordered break/continue per incident fix
     *,
     hooks: TurnHooks,
     state: _TurnState,
@@ -9476,6 +9583,50 @@ async def _process_empty_completion(
         )
 
     if not synthesized_forced:
+        # ── Narrated-tool-call salvage (the 2026-12-06 turns 1435-1438
+        # regression) ────────────────────────────────────────────────
+        # The completion carries no visible content and no tool calls,
+        # but its reasoning narrates a complete tool call in the
+        # provider's angle-tag markup naming a tool actually offered
+        # this turn — the call exists, it was just emitted on the wrong
+        # channel and never dispatched. Ending the turn here surfaces
+        # the reasoning-tail caveat as the response while the model's
+        # intended work sits unexecuted (four consecutive turns ended
+        # this way on "finish up."). One corrective directive per turn:
+        # the next iteration's briefing tells the model to re-issue the
+        # call on the tool_calls channel, and the loop continues. A
+        # second narrated-only completion falls through to the honest
+        # natural-completion ending.
+        _narrated_guidance = _narrated_tool_call_rescue_guidance(
+            state=state,
+            completion=completion,
+            pending_yield=pending_yield,
+            mode_id=mode_id,
+            log=log,
+        )
+        if _narrated_guidance:
+            # The caveat computed above is provisional, not the turn's
+            # outcome: the loop continues, and a later iteration's
+            # completion owns the final content. Reset the tail-marker
+            # pair so a later visible answer does not inherit the
+            # narrated iteration's ``reasoning_tail`` provenance (the
+            # marker is content-borne, and this iteration produced
+            # content only by the caveat path).
+            content = ""
+            content_source = ""
+            turn_reasoning_text = ""
+            return (
+                tool_calls,
+                synthesized_forced,
+                pre_handoff_text,
+                content,
+                content_source,
+                turn_reasoning_text,
+                False,
+                _narrated_guidance,
+                _ContinueIteration(),
+            )
+
         # ── Unified turn lifecycle: apply pending yield ──────────
         # A forced yield (stuck-in-stage cap, iteration cap, or
         # recovery stall) was set earlier in this iteration. The

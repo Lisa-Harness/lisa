@@ -494,6 +494,17 @@ class _TurnState:
     lifecycle briefing and must not repeat: a model that genuinely
     declines to write gets nudged once, then the turn is accepted
     honestly. Reset to False only by a fresh ``_TurnState``."""
+    narrated_tool_call_rescue_fired: bool = False
+    """One-shot guard for the narrated-tool-call salvage (the 2026-12-06
+    turns 1435-1438 regression: glm-5.3:cloud / kimi-k3.1-pro:cloud wrote
+    complete tool calls into ``reasoning_content`` in the provider's
+    angle-tag markup and emitted nothing on the tool_calls channel —
+    ``finish_reason='stop'``, empty ``content``, empty ``tool_calls``,
+    cheap completions the burnout share-guard cannot see). The salvage
+    continues one iteration with a re-issue directive so the model
+    re-emits the call on the tool_calls channel; a second narrated-only
+    completion ends the turn honestly. Reset to False only by a fresh
+    ``_TurnState`` (one rescue per turn)."""
     read_loop_nudge_fired: bool = False
     """One-shot guard for the read-loop nudge — the reciprocal of
     ``write_nudge_fired`` for read-heavy turns. The 2026-08-27

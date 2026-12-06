@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from kernel.execution_policy import CapabilityExecutionPolicy, ExecutionPolicy
@@ -2564,6 +2565,248 @@ async def test_large_reasoning_only_completion_is_bounded_not_dumped_raw() -> No
     assert result.reasoning_text == huge_reasoning + "the answer is 42"
     # The full reasoning still rides the result for the exhaustive thread log.
     assert result.reasoning_text.startswith("deliberation line")
+
+
+# ── Narrated-tool-call salvage (the 2026-12-06 turns 1435-1438) ────────
+#
+# The provider writes a complete tool call into reasoning_content using
+# its angle-tag markup instead of emitting it on the tool_calls channel:
+# finish_reason='stop', content='', tool_calls=[], cheap completions the
+# burnout share-guard cannot see. The salvage continues one iteration with
+# a re-issue directive so the model re-emits the call as a real dispatch.
+# The tag text is assembled from character codes so this source cannot
+# itself carry a live marker.
+
+_OPEN_TAG = "<" + "tool_" + "call" + ">"
+_ARG_KEY_TAG = "<" + "arg_" + "key" + ">"
+
+
+def _narrated_completion(tool: str, args_xml: str) -> _StubCompletion:
+    return _StubCompletion(
+        content="",
+        finish_reason="stop",
+        reasoning_content=(
+            "I need to persist the edit. Let me do it now. "
+            + _OPEN_TAG
+            + tool
+            + _ARG_KEY_TAG
+            + args_xml
+        ),
+    )
+
+
+def _writer_catalog() -> dict[str, Any]:
+    """A chat mode with a write operation actually offered to the model."""
+    return {
+        "writer": WorkflowModeConfig(
+            mode_id="writer",
+            start_stage_id="none",
+            mode_kind="chat",
+            routable=True,
+            authored_allowed_operation_ids=["write_file"],
+            allowed_operation_ids=["write_file"],
+        ),
+    }
+
+
+def _fake_write_op() -> Any:
+    """A real OperationDefinition so the strict tool-schema builder accepts it."""
+    from pydantic import BaseModel
+
+    class _WriteParams(BaseModel):
+        path: str
+        content: str
+
+    from kernel.models import OperationDefinition
+
+    return OperationDefinition(
+        operation_id="write_file",
+        description="write a file",
+        effect="write",
+        parameters_schema=_WriteParams,
+        mode_allowlist=["writer"],
+        max_calls_per_turn=0,
+    )
+
+
+def _writer_hooks(complete_fn: Any) -> TurnHooks:
+    from kernel.turn_hooks import OperationHooks
+
+    async def stub_execute_operation(
+        operation_id: str, _ctx: OperationExecutionContext
+    ) -> OperationResult:
+        return OperationResult(
+            output_text=f"Executed {operation_id}",
+            output_json={"artifact_id": "doc-1"},
+        )
+
+    hooks = _build_minimal_hooks(complete_fn)
+    hooks.operations = OperationHooks(execute_operation=stub_execute_operation)
+    return hooks
+
+
+def _writer_patches():
+    """Patch the catalog bindings the turn path reads (one stack).
+
+    The operation schema builder and the dispatch path read different
+    bindings (``kernel.turn_phases._tool_schemas`` imports
+    ``get_operation_catalog`` from the registry; the turn runner keeps its
+    own binding), so both are patched for the same stub catalog.
+    """
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    for target, value in (
+        ("kernel.turn_runner.get_workflow_catalog", _writer_catalog()),
+        ("kernel.turn_runner.get_operation_catalog", {"write_file": _fake_write_op()}),
+        ("kernel.operations.registry.get_operation_catalog", {"write_file": _fake_write_op()}),
+        (
+            "kernel.turn_phases._tool_schemas.get_operation_catalog",
+            {"write_file": _fake_write_op()},
+        ),
+        ("kernel.ipsar_fsm.get_workflow_catalog", _writer_catalog()),
+    ):
+        stack.enter_context(patch(target, return_value=value))
+    return stack
+
+
+@pytest.mark.asyncio
+async def test_narrated_tool_call_in_reasoning_continues_with_reissue() -> None:
+    """A completion that narrates an offered tool call inside its reasoning
+    is not accepted as a natural completion: the turn continues one
+    iteration with a re-issue directive, and the re-issued real call
+    dispatches.
+
+    Regression for the 2026-12-06 turns 1435-1438: four consecutive turns
+    ended with the reasoning-tail caveat while the narrated tool call
+    never dispatched — the operator re-sent "finish up" and hit the same
+    wall each time.
+    """
+    completions = [
+        # First iteration: the call is narrated in reasoning, never emitted.
+        _narrated_completion("write_file", "path: a.md, content: x"),
+        # Re-issued iteration: the model emits the real call this time.
+        _StubCompletion(
+            content="",
+            finish_reason="stop",
+            tool_calls=[
+                {
+                    "id": "call_1",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({"path": "a.md", "content": "x"}),
+                    },
+                }
+            ],
+        ),
+        # After the dispatch: the final answer lands.
+        _StubCompletion(content="Wrote it.", finish_reason="stop"),
+    ]
+    call_idx = {"n": 0}
+
+    async def complete_fn(**kwargs: Any) -> _StubCompletion:
+        completion = completions[call_idx["n"]]
+        call_idx["n"] += 1
+        return completion
+
+    hooks = _writer_hooks(complete_fn)
+    with _writer_patches():
+        result = await run_turn(mode_id="writer", query="write the file", hooks=hooks)
+
+    # The narrated call did NOT end the turn: the re-issued call dispatched
+    # and the final answer is the turn's response.
+    assert result.response_text == "Wrote it."
+    assert result.content_source == ""
+    assert result.tool_call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_narrated_tool_call_rescue_is_one_shot() -> None:
+    """A second narrated-only completion ends the turn honestly: the rescue
+    is one directive per turn, so a model that keeps narrating cannot loop."""
+
+    async def complete_fn(**kwargs: Any) -> _StubCompletion:
+        return _narrated_completion("write_file", "path: a.md, content: x")
+
+    hooks = _writer_hooks(complete_fn)
+    with _writer_patches():
+        result = await run_turn(mode_id="writer", query="write the file", hooks=hooks)
+
+    assert result.content_source == "reasoning_tail"
+    assert "no visible answer" in result.response_text
+
+
+@pytest.mark.asyncio
+async def test_narrated_tool_call_requires_an_offered_tool() -> None:
+    """Reasoning markup naming a tool NOT offered this turn does not trip
+    the salvage — the turn ends on the caveat as a natural completion."""
+
+    async def complete_fn(**kwargs: Any) -> _StubCompletion:
+        return _narrated_completion("a_tool_not_offered", "path: /x")
+
+    hooks = _writer_hooks(complete_fn)
+    with _writer_patches():
+        result = await run_turn(mode_id="writer", query="write the file", hooks=hooks)
+
+    assert result.content_source == "reasoning_tail"
+
+
+@pytest.mark.asyncio
+async def test_narrated_tool_call_with_visible_content_not_salvaged() -> None:
+    """A completion with visible content is a real answer; the salvage only
+    fires on the empty-content shape."""
+
+    async def complete_fn(**kwargs: Any) -> _StubCompletion:
+        return _StubCompletion(
+            content="Here is my answer.",
+            finish_reason="stop",
+            reasoning_content=_OPEN_TAG + "write_file" + _ARG_KEY_TAG + "path: a.md",
+        )
+
+    hooks = _writer_hooks(complete_fn)
+    with _writer_patches():
+        result = await run_turn(mode_id="writer", query="write the file", hooks=hooks)
+
+    assert result.response_text == "Here is my answer."
+    assert result.content_source == ""
+
+
+@pytest.mark.asyncio
+async def test_narrated_tool_call_with_real_tool_calls_not_salvaged() -> None:
+    """A completion that emitted real tool calls is not the narrated shape,
+    regardless of what the reasoning mentions."""
+
+    completions = [
+        _StubCompletion(
+            content="",
+            finish_reason="stop",
+            reasoning_content=_OPEN_TAG + "write_file" + _ARG_KEY_TAG + "path: a.md",
+            tool_calls=[
+                {
+                    "id": "call_1",
+                    "function": {
+                        "name": "write_file",
+                        "arguments": json.dumps({"path": "a.md", "content": "y"}),
+                    },
+                }
+            ],
+        ),
+        # After the dispatch: the final answer lands.
+        _StubCompletion(content="Wrote it.", finish_reason="stop"),
+    ]
+    call_idx = {"n": 0}
+
+    async def complete_fn(**kwargs: Any) -> _StubCompletion:
+        completion = completions[call_idx["n"]]
+        call_idx["n"] += 1
+        return completion
+
+    hooks = _writer_hooks(complete_fn)
+    with _writer_patches():
+        result = await run_turn(mode_id="writer", query="write the file", hooks=hooks)
+
+    assert result.content_source != "reasoning_tail"
+    assert result.tool_call_count == 1
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,22 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Turns no longer end with a "no visible answer" caveat when the model
+  writes its tool call into `reasoning_content` instead of emitting it on
+  the tool_calls channel. When a completion carries no visible content
+  and no tool calls but its reasoning contains the provider's tool-call
+  markup naming a tool actually offered this turn (the 2026-12-06 turns
+  1435-1438: `glm-5.3:cloud` / `kimi-k3.1-pro:cloud` ended four
+  consecutive turns this way on "finish up." with the intended read or
+  write never dispatched), the turn continues one iteration with a
+  one-shot re-issue directive in the lifecycle briefing and clears the
+  provisional reasoning-tail marker so the later completion owns the
+  response. A second narrated-only completion ends the turn honestly;
+  reasoning that names an unoffered tool, or a completion with visible
+  content or real tool calls, never trips the salvage.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added
