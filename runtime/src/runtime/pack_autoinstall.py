@@ -319,8 +319,9 @@ def auto_install_required_packs(runtime: HostRuntime) -> list[str]:
 
     Returns the list of pack names installed (empty when all required packs
     are already importable). On failure of any required pack, raises
-    ``RuntimeError`` with the last failure detail — the host should surface
-    this as a startup error and exit rather than starting degraded.
+    ``RuntimeError`` with the aggregated, bounded failure detail for every
+    failed pack — the host should surface this as a startup error and exit
+    rather than starting degraded.
 
     The caller owns restart semantics: if this returns a non-empty list,
     ``importlib.metadata`` may not see the new entry points in-process, so
