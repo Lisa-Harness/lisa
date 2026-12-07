@@ -51,6 +51,9 @@ import logging
 import os
 from collections.abc import Callable
 
+from runtime.commands._check_cost import (
+    handle_check_cost_command,
+)
 from runtime.commands._forensics import (
     handle_forensics_command,
     render_forensics,
@@ -215,6 +218,7 @@ __all__ = [
     "format_operation_error",
     "format_token_stats",
     "format_unsupported_mode",
+    "handle_check_cost_command",
     "handle_debug_command",
     "handle_forensics_command",
     "handle_help_command",
