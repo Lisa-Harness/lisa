@@ -341,11 +341,12 @@ class _TurnStateView:
     # operator signal is pending; the resolver ignores it. Polled once per
     # iteration by the turn loop from ``TurnHooks.operator_signal``.
     operator_signal: str = ""
-    # The previous iteration hit the token cap with visible prose and no tool
-    # call (the 2026-12-06 turn: four consecutive “finish up.” turns ended
-    # here). The resolver is the pause site so the standard PauseAction /
-    # resume machinery handles the resumability; clear it on pause before the
-    # continuation snapshot so it does not refire on resume.
+    # The previous iteration stopped at the token cap with visible prose and
+    # no tool call, and the mode's yield policy allows resuming. (A repetition
+    # circuit-breaker stop deliberately does not set this.) The resolver is
+    # the pause site so the standard PauseAction / resume machinery handles
+    # the resumability; clear it on pause before the continuation snapshot so
+    # it does not refire on resume.
     token_cap_hit: bool = False
     # ── Write-rescue inputs (forced-transition-before-cap) ──────────
     # The set of action-tool ids the current mode declared (non-empty
