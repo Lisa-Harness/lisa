@@ -20,6 +20,18 @@ All notable changes to the Lisa Harness will be documented in this file.
   reasoning that names an unoffered tool, or a completion with visible
   content or real tool calls, never trips the salvage.
 
+- A rejected mid-turn mode handoff no longer strips the turn's tool
+  surface. `transition_stage` to the current mode (the 2026-12-06 turn
+  1442 convergence failure: nudged to "call transition_stage", the model
+  named its own `coding_execute` mode, the gate rejected the
+  self-transition, and the dispatch loop committed the rejection's
+  pre-initialized empty `tool_schemas` as the turn's surface — 42 offered
+  tools silently became 0) now returns the caller's live config and schema
+  list unchanged, so the next iteration keeps offering the mode's real
+  tools. The turn recovered none of its surface in 0.7.0 and limped 16
+  more iterations hallucinating unoffered tool calls from history before
+  ending mid-investigation.
+
 ## [0.7.0] - 2026-12-05
 
 ### Added

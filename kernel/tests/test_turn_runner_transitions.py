@@ -1524,3 +1524,118 @@ async def test_forced_transition_echoes_its_rationale_as_kernel_supplied() -> No
     assert all("Rationale (kernel-supplied)" in out for out in forced)
     assert all("Rationale (model-supplied)" not in out for out in forced)
     assert result is not None
+
+
+@pytest.mark.asyncio
+async def test_rejected_self_transition_preserves_tool_surface() -> None:
+    """A rejected self-transition must keep the live mode's tool surface.
+
+    Regression for the 2026-12-06 turn 1442 convergence failure: nudged to
+    "call transition_stage", the model handed off to its own mode. The
+    rejection returned the helper's pre-initialized empty ``tool_schemas`` /
+    ``mode_config=None``, and the dispatch loop committed that wiped surface
+    as the turn's — 42 offered tools silently became 0 while the system
+    prompt stayed in the mode. The model then "dispatched" unoffered tools
+    from memory, failed edits against its own mangled payloads, and the
+    turn ended mid-investigation with a 54-char fragment.
+
+    The rejection must return the caller's live surface pair so the next
+    iteration keeps offering the mode's real tools.
+    """
+    from kernel.models import OperationDefinition, WorkflowModeConfig
+    from pydantic import BaseModel
+
+    class _WriteParams(BaseModel):
+        path: str
+        content: str
+
+    write_op = OperationDefinition(
+        operation_id="write_file",
+        description="write a file",
+        effect="write",
+        parameters_schema=_WriteParams,
+        mode_allowlist=["writer"],
+        max_calls_per_turn=0,
+    )
+
+    catalog = {
+        "writer": WorkflowModeConfig(
+            mode_id="writer",
+            start_stage_id="none",
+            mode_kind="chat",
+            routable=True,
+            authored_allowed_operation_ids=["write_file"],
+            allowed_operation_ids=["write_file"],
+        ),
+    }
+
+    offered_names: list[list[str]] = []
+
+    async def stub_execute_operation(
+        operation_id: str, _ctx: OperationExecutionContext
+    ) -> OperationResult:
+        return OperationResult(output_text=f"Executed {operation_id}")
+
+    call_count = 0
+
+    async def three_step(**kwargs: Any) -> _StubCompletion:
+        nonlocal call_count
+        call_count += 1
+        offered_names.append(
+            sorted(str(t.get("function", {}).get("name")) for t in (kwargs.get("tools") or []))
+        )
+        if call_count == 1:
+            # The model, told to advance, hands off to its own mode.
+            return _StubCompletion(
+                content="",
+                tool_calls=[_transition_call("call_1", "writer")],
+            )
+        if call_count == 2:
+            # After the rejection, the model does its real work: the
+            # write_file call must be offered on this iteration.
+            return _StubCompletion(
+                content="",
+                tool_calls=[
+                    _make_tool_call(
+                        "call_2",
+                        "write_file",
+                        {"path": "a.md", "content": "x"},
+                    )
+                ],
+            )
+        return _StubCompletion(content="Written and recovered.")
+
+    hooks = _build_hooks(three_step)
+    from kernel.turn_hooks import OperationHooks
+
+    hooks.operations = OperationHooks(execute_operation=stub_execute_operation)
+
+    from unittest.mock import patch
+
+    with (
+        patch("kernel.turn_runner.get_workflow_catalog", return_value=catalog),
+        patch(
+            "kernel.turn_runner.get_operation_catalog",
+            return_value={"write_file": write_op},
+        ),
+        patch(
+            "kernel.operations.registry.get_operation_catalog",
+            return_value={"write_file": write_op},
+        ),
+        patch(
+            "kernel.turn_phases._tool_schemas.get_operation_catalog",
+            return_value={"write_file": write_op},
+        ),
+        patch("kernel.ipsar_fsm.get_workflow_catalog", return_value=catalog),
+    ):
+        result = await run_turn(mode_id="writer", query="write the file", hooks=hooks)
+
+    # The handoff was rejected (no mode switch happened).
+    assert result.handoff_to is None
+    # Iteration 1 offered the mode's surface; iteration 2 — after the
+    # rejection — must still offer it (the turn 1442 regression wiped it).
+    assert any("write_file" in names for names in offered_names[:1]), offered_names
+    assert "write_file" in offered_names[1], offered_names
+    # The real write dispatched and the turn recovered to a full answer.
+    assert result.tool_call_count == 1
+    assert result.response_text == "Written and recovered."
