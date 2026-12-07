@@ -6817,6 +6817,8 @@ async def _execute_mid_turn_handoff(
     assemble_system: Callable[[str, str | None], str],
     assemble_user: Callable[[str, str, str, CapabilityManifest | None], str],
     log: logging.Logger,
+    live_mode_config: Any = None,
+    live_tool_schemas: list[dict[str, Any]] | None = None,
 ) -> _MidTurnHandoffOutcome:
     """Execute the mid-turn mode handoff (Case B of ``transition_stage``).
 
@@ -6831,8 +6833,17 @@ async def _execute_mid_turn_handoff(
     """
     entry_output = ""
     handoff_to: str | None = None
-    tool_schemas: list[dict[str, Any]] = []
-    mode_config: Any = None
+    # The reject branches (target not routable, target mode unknown) keep
+    # the mode the turn is in: its live config and schema list are returned
+    # unchanged. A rejected handoff returning a wiped ``[]`` surface let a
+    # rejected self-transition (the 2026-12-06 turn 1442 convergence
+    # regression: nudged to "call transition_stage", the model named its
+    # own mode, and the rejection silently stripped all 42 offered tools)
+    # leave the turn running against an empty tool surface it could only
+    # hallucinate against — 16 more iterations of unoffered "tool calls",
+    # failed edits, and a mid-investigation 54-char ending.
+    mode_config: Any = live_mode_config
+    tool_schemas: list[dict[str, Any]] = list(live_tool_schemas or [])
     routing_targets = get_routing_targets(mode_id)
     # Reject any target outside the current mode's routing targets. This
     # subsumes the self-transition case: ``synthesize_routing_transitions``
@@ -8559,6 +8570,8 @@ async def _intercept_mode_handoff(
         assemble_system=assemble_system,
         assemble_user=assemble_user,
         log=log,
+        live_mode_config=mode_config,
+        live_tool_schemas=tool_schemas,
     )
     # Preserve an already-stamped handoff across a
     # rejected re-handoff (self-handoff to a mode whose
