@@ -660,6 +660,7 @@ class _TurnState:
     auto_approved_actions: int = 0
     auto_approval_limit: int = 0
     suspension_reason: str = ""
+    token_cap_hit: bool = False
     provider_messages: list[dict[str, Any]] = field(default_factory=list)
     projected_message_count: int = 0
     request_context_budget: RequestContextBudget | None = None

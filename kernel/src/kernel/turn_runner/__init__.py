@@ -3028,6 +3028,7 @@ async def _resolve_iteration_lifecycle(
         step_iteration=state.step_iteration,
         step_tool_calls=state.step_tool_calls,
         total_tool_calls=state.total_tool_calls,
+        token_cap_hit=getattr(state, "token_cap_hit", False),
         turns_in_stage=_turns_in_stage,
         budget_exhausted=budget_forces_final() if pending_yield is None else False,
         forced_action_target=(
@@ -9543,6 +9544,7 @@ async def _process_empty_completion(  # noqa: C901, PLR0911  # linear guard chai
     turn_reasoning_text: str,
     stalled_write_guidance: str,
     budget_forces_final: Callable[[], bool],
+    yield_policy_override: YieldPolicy | None,
     mode_config: Any,
     operation_catalog: dict[str, Any],
     tool_catalog: dict[str, Any],
@@ -9726,6 +9728,9 @@ async def _process_empty_completion(  # noqa: C901, PLR0911  # linear guard chai
         # empty truncated completion still falls through to the yield.
         finish_reason = getattr(completion, "finish_reason", None)
         if content and not tool_calls and finish_reason in {"length", "repetition"}:
+            _pause_policy = _resolve_yield_policy(mode_config, yield_policy_override)
+            if _pause_policy.allowed or _pause_policy.fallback_mode:
+                state.token_cap_hit = True
             content = _bounded_aborted_completion_content(
                 content=content,
                 finish_reason=finish_reason,
@@ -9733,6 +9738,18 @@ async def _process_empty_completion(  # noqa: C901, PLR0911  # linear guard chai
                 iteration=state.iteration,
                 log=log,
             )
+            if _pause_policy.allowed or _pause_policy.fallback_mode:
+                return (
+                    tool_calls,
+                    synthesized_forced,
+                    pre_handoff_text,
+                    content,
+                    content_source,
+                    turn_reasoning_text,
+                    False,
+                    stalled_write_guidance,
+                    _ContinueIteration(),
+                )
             return (
                 tool_calls,
                 synthesized_forced,
@@ -10777,6 +10794,7 @@ async def _resolve_empty_completion_for_dispatch(
     turn_reasoning_text: str,
     stalled_write_guidance: str,
     budget_forces_final: Callable[[], bool],
+    yield_policy_override: YieldPolicy | None = None,
     mode_config: Any,
     operation_catalog: dict[str, Any],
     tool_catalog: dict[str, Any],
@@ -10826,6 +10844,7 @@ async def _resolve_empty_completion_for_dispatch(
         turns_in_stage=turns_in_stage,
         max_tool_iterations=max_tool_iterations,
         log=log,
+        yield_policy_override=yield_policy_override,
     )
     return _EmptyCompletionResult(
         tool_calls,
@@ -11811,6 +11830,7 @@ def _save_pause_continuation(
     state.suspension_reason = "cap" if cap_pause_reason else "pause"
     state.iteration -= 1
     state.step_iteration = max(0, state.step_iteration - 1)
+    state.token_cap_hit = False
     try:
         suspend([], 0, None, None)
     finally:
@@ -12524,6 +12544,7 @@ async def _run_turn_inner(  # noqa: PLR0915, PLR0912, C901  # restored dispatch 
             tool_catalog=tool_catalog,
             turns_in_stage=_turns_in_stage,
             max_tool_iterations=max_tool_iterations,
+            yield_policy_override=_yield_policy_override,
             log=_log,
         )
         (
