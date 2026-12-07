@@ -9728,8 +9728,15 @@ async def _process_empty_completion(  # noqa: C901, PLR0911  # linear guard chai
         # empty truncated completion still falls through to the yield.
         finish_reason = getattr(completion, "finish_reason", None)
         if content and not tool_calls and finish_reason in {"length", "repetition"}:
+            # Only a token-cap truncation is resumable. A repetition stop is
+            # the runaway-output guard deliberately ending the turn; resuming
+            # it would re-run the loop the guard stopped, and the documented
+            # contract keeps its terminal bounded-sample response.
             _pause_policy = _resolve_yield_policy(mode_config, yield_policy_override)
-            if _pause_policy.allowed or _pause_policy.fallback_mode:
+            pause_after_truncation = finish_reason == "length" and (
+                _pause_policy.allowed or _pause_policy.fallback_mode
+            )
+            if pause_after_truncation:
                 state.token_cap_hit = True
             content = _bounded_aborted_completion_content(
                 content=content,
@@ -9738,7 +9745,7 @@ async def _process_empty_completion(  # noqa: C901, PLR0911  # linear guard chai
                 iteration=state.iteration,
                 log=log,
             )
-            if _pause_policy.allowed or _pause_policy.fallback_mode:
+            if pause_after_truncation:
                 return (
                     tool_calls,
                     synthesized_forced,

@@ -1417,6 +1417,37 @@ async def test_turn_runner_stops_structurally_repeated_stream_early() -> None:
 
 
 @pytest.mark.asyncio
+async def test_turn_runner_repetition_stop_is_terminal_not_a_resumable_cap() -> None:
+    """The runaway-output guard ends the turn; it must not become a cap pause.
+
+    A repetition stop is deliberately terminal (bounded sample, no retry), so
+    it must not route through the token-cap pause even when the mode's yield
+    policy allows resuming — otherwise an operator could resume the loop the
+    guard stopped, and the pause would be mislabelled as a token cap.
+    """
+
+    async def repeating_stream(**_kwargs: Any):
+        for index in range(200):
+            yield StreamedChunk(content=f"Perhaps fix `file-{index}.py`? Fixed.\n")
+        yield StreamedChunk(finish_reason="stop")
+
+    hooks = _build_minimal_hooks(
+        complete_fn=_make_stub_complete("must not be called"),
+        stream_fn=repeating_stream,
+    )
+    with (
+        patch.object(settings, "stream_repetition_line_limit", 6),
+        patch.object(settings, "stream_repetition_window_chars", 4096),
+        patch("kernel.turn_runner._compute_capability_routing_hint", return_value=""),
+    ):
+        result = await run_turn(mode_id="default", query="review the files", hooks=hooks)
+
+    assert result.operator_exit != "paused"
+    assert result.continuation is None
+    assert "repetitive-output loop" in result.response_text
+
+
+@pytest.mark.asyncio
 async def test_turn_runner_allows_repeated_lines_below_breaker_limit() -> None:
     """A short list with a shared sentence shape is not a runaway loop."""
     chunks = [

@@ -4,6 +4,39 @@ All notable changes to the Lisa Harness will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-06
+
+### Added
+
+- Read-only per-check verification-cost report, `/checkcosts`. The command
+  aggregates the duration, checked-tree sha, and argv that
+  `WorkProductCheck` already persists on the caller's owned work products,
+  and groups repeated runs by `(checked_tree_sha, argv)` so an operator can
+  read a reuse-eligibility signal. It is report-time aggregation only: the
+  command never executes, selects, or skips a check, and keeps no cache.
+  Rendering lives in `runtime.check_cost_report`; the handler only owns the
+  command surface.
+
+- Stage-checkpoint issuance is now measurable from forensic output. A
+  `turn.decision` row that carries a soft pre-exhaustion checkpoint also
+  persists `stage_checkpoint_kind` and `stage_checkpoint_step`, the evidence
+  allowlist and JSON schema declare both fields (schema version 3), and the
+  forensic reader projects and renders them. Rows written before the
+  fields landed keep rendering unchanged.
+
+### Changed
+
+- A completion that stops at the token cap (`finish_reason='length'`) with
+  visible prose and no tool call now pauses the turn when the mode's yield
+  policy allows a pause or names a fallback mode, instead of ending it. The
+  bounded partial prose is retained in the paused turn, and the token-cap
+  marker is cleared as the continuation snapshot is written so a resume does
+  not re-fire the pause. Action modes with no yield escape keep the honest
+  terminal break. A stream-repetition circuit-breaker stop
+  (`finish_reason='repetition'`) is unchanged: it still ends the turn with
+  its bounded sample and no retry, so an operator cannot resume the loop the
+  runaway-output guard deliberately stopped.
+
 ### Fixed
 
 - Turns no longer end with a "no visible answer" caveat when the model
@@ -31,15 +64,6 @@ All notable changes to the Lisa Harness will be documented in this file.
   tools. The turn recovered none of its surface in 0.7.0 and limped 16
   more iterations hallucinating unoffered tool calls from history before
   ending mid-investigation.
-
-### Added
-
-- Stage-checkpoint issuance is now measurable from forensic output. A
-  `turn.decision` row that carries a soft pre-exhaustion checkpoint also
-  persists `stage_checkpoint_kind` and `stage_checkpoint_step`, the evidence
-  allowlist and JSON schema declare both fields (schema version 3), and the
-  forensic reader projects and renders them. Rows written before the
-  fields landed keep rendering unchanged.
 
 ## [0.7.0] - 2026-12-05
 
