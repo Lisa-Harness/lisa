@@ -155,6 +155,7 @@ def register_builtin_host_commands() -> None:
             "/mcp",
             "/proxy",
             "/session",
+            "/checkcosts",
         )
     )
     register_host_command_exacts(

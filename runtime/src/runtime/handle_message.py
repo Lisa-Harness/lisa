@@ -73,6 +73,7 @@ from runtime.commands import (
     format_operation_error,
     format_token_stats,
     format_unsupported_mode,
+    handle_check_cost_command,
     handle_debug_command,
     handle_forensics_command,
     handle_help_command,
@@ -464,6 +465,7 @@ _PREFIX_ASYNC_COMMANDS: tuple[
     ("/session", handle_session_command),
     ("/debug", handle_debug_command),
     ("/forensics", handle_forensics_command),
+    ("/checkcosts", handle_check_cost_command),
 )
 
 
