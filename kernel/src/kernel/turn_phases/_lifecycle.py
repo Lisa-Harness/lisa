@@ -341,6 +341,12 @@ class _TurnStateView:
     # operator signal is pending; the resolver ignores it. Polled once per
     # iteration by the turn loop from ``TurnHooks.operator_signal``.
     operator_signal: str = ""
+    # The previous iteration hit the token cap with visible prose and no tool
+    # call (the 2026-12-06 turn: four consecutive “finish up.” turns ended
+    # here). The resolver is the pause site so the standard PauseAction /
+    # resume machinery handles the resumability; clear it on pause before the
+    # continuation snapshot so it does not refire on resume.
+    token_cap_hit: bool = False
     # ── Write-rescue inputs (forced-transition-before-cap) ──────────
     # The set of action-tool ids the current mode declared (non-empty
     # means the mode has a write contract). When the turn is about to hit
@@ -1048,10 +1054,19 @@ def _resolve_cap_action(
 ) -> LifecycleAction | None:
     """Run the cap-path resolvers (lifecycle sections 3, 3b, 3c, and 4).
 
-    Order: global iteration cap, resource-budget exhaustion, soft
-    pre-exhaustion checkpoint, per-step budget exhaustion. Each returns
+    Order: token-cap pause, global iteration cap, resource-budget exhaustion,
+    soft pre-exhaustion checkpoint, per-step budget exhaustion. Each returns
     ``None`` when its gate does not apply.
     """
+    # ``getattr`` so resolver test doubles (_State in test_lifecycle_resolver)
+    # that predate this field and do not define it keep working as False.
+    if getattr(state, "token_cap_hit", False):
+        return _cap_pause_or_terminate(
+            mode_yield_policy=mode_yield_policy,
+            pause_reason="token cap reached (partial completion retained)",
+            terminate_reason=("token cap reached (action mode, no yield escape)"),
+        )
+
     if state.iteration >= settings.max_tool_iterations:
         return _cap_pause_or_terminate(
             mode_yield_policy=mode_yield_policy,

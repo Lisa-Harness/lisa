@@ -7930,7 +7930,7 @@ async def test_fork_partial_success_surfaces_verified_writes_and_output() -> Non
         return _StubCompletion(
             content="",
             reasoning_content="deliberating over the diff hunks at length",
-            finish_reason="length",
+            finish_reason=None,
         )
 
     hooks = _build_minimal_hooks(two_step)
